@@ -86,7 +86,7 @@
 
 | 项目 | 第一阶段建议 |
 |---|---|
-| 操作系统 | macOS 14+，最终以所锁定 MLX 版本的实际兼容矩阵为准 |
+| 操作系统 | 仅最新的 macOS 主版本（2026-12-29 决定收窄；原建议为 macOS 14+）|
 | CPU | Apple Silicon（arm64，M 系列） |
 | Python | 内嵌 CPython 3.11 或经验证的更新版本 |
 | 推理后端 | MLX |
@@ -95,6 +95,11 @@
 | 安装方式 | 签名、Notarization 后的 DMG |
 
 不要仅根据 MLX 的最低版本声明就承诺所有 macOS 版本均受支持。应对最低支持系统版本、不同 M 系列设备和目标 Python/MLX wheel 做实际构建与运行验证。
+
+> **2026-12-29 更新**：首发范围收窄为**仅最新的 macOS 主版本（macOS 27）+ Apple Silicon**。
+> 依据是 MLX 0.32.5 的 arm64 wheel 按系统版本分档，在 macOS 27 上构建只会拿到
+> `minos 27.0` 的二进制；与其为 14 / 15 / 26 维护多档切片，不如把构建机与目标系统
+> 锁在同一版本。实测矩阵见 [platform-matrix.md](platform-matrix.md)。
 
 ### 3.3 暂不纳入首发范围
 

@@ -19,7 +19,7 @@ Laya-MLX 本地服务化与 macOS Tray 客户端改造的规划与跟踪仓库�
 
 | 项目 | 第一阶段 |
 |---|---|
-| 操作系统 | macOS 14+（最终以锁定的 MLX 版本实际兼容矩阵为准） |
+| 操作系统 | 仅最新的 macOS 主版本（首发为 macOS 27；不再承诺 14+） |
 | CPU | Apple Silicon（arm64，M 系列） |
 | Python | 内嵌 CPython 3.11 或经验证的更新版本 |
 | 推理后端 | MLX |
@@ -29,7 +29,10 @@ Laya-MLX 本地服务化与 macOS Tray 客户端改造的规划与跟踪仓库�
 
 ## 暂不纳入首发范围
 
-Windows / Linux、Intel Mac、云端模型托管、多用户远程服务、复杂模型市场、推理引擎重写、自定义 Metal Kernel 优化。
+低于 27 的 macOS、Windows / Linux、Intel Mac、云端模型托管、多用户远程服务、复杂模型市场、推理引擎重写、自定义 Metal Kernel 优化。
+
+低于 27 的 macOS 不再纳入范围：MLX 有可用的 14 / 15 / 26 号 wheel 切片，但收窄后
+不为它们单独出包与验证；`LSMinimumSystemVersion` 取 27.0，老系统上直接拒绝启动。
 
 MVP 阶段也不做：完整 Web 管理后台、复杂用户权限、多实例集群、在线模型市场、自动更新 Python 依赖、运行时动态安装任意 Python 包。
 
@@ -80,6 +83,18 @@ Laya.app
 | 5 Test | [#19](https://github.com/mizuka-wu/laya-mlx-desktop/issues/19) | 测试分层与必测环境矩阵 + 性能稳定性门槛 |
 
 关键路径：#1 → #2（Spike 门槛，不通过则停下重排期）→ #4 → #5 → #6 → #7 → #9 / #13 / #15。其余：#3 依赖 #1；#8 #12 #14 依赖 #6 #7；#10 依赖 #13；#11 依赖 #8；#16 依赖 #1；#17 依赖 #12；#18 依赖 #4 + #5；#19 依赖 #2 + #4 + #6。
+
+### Phase 0 状态（2026-12-29）
+
+**Spike 门槛通过。** 在 `.app` 内嵌的 CPython 3.13.18 + MLX 0.32.5 上完成
+Metal 初始化、本地 checkpoint（807 MB fp16）加载与真实推理，HTTP 与 MCP
+两个服务入口都已在包内环境启动。结论与风险见
+[docs/baseline.md](docs/baseline.md)、[docs/platform-matrix.md](docs/platform-matrix.md)，
+复现步骤见 [packaging/README.md](packaging/README.md)。
+
+范围已收窄为**只支持最新的 macOS 主版本（macOS 27）+ Apple Silicon**：构建机与
+目标系统同版本，不再为 macOS 14 / 15 / 26 出包。R1 因此从发布阻塞项降级为
+构建机环境要求（在 macOS 28 beta 上出包会被 `verify_runtime.sh` 拦下）。
 
 ## 排期参考
 
