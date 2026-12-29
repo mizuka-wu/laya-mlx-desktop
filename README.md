@@ -4,7 +4,7 @@ Laya-MLX 本地服务化与 macOS Tray 客户端改造的规划与跟踪仓库�
 
 目标：把 Laya-MLX 从"开发者命令行工具"改造成面向 Apple Silicon Mac 用户的本地推理服务产品 —— 用户下载安装一个 macOS 应用即可启动和管理 Laya 服务，不需要自行安装、配置 Python、MLX 或项目依赖。
 
-完整背景与决策依据见 [docs/laya-mlx-local-service-tray-refactor-report.md](docs/laya-mlx-local-service-tray-refactor-report.md)。实现 backlog 拆在本仓库的 [issues](../../issues) 里。
+完整背景与决策依据见 [docs/laya-mlx-local-service-tray-refactor-report.md](docs/laya-mlx-local-service-tray-refactor-report.md)。实现 backlog 拆在本仓库的 [19 个 issues](https://github.com/mizuka-wu/laya-ui/issues) 里。
 
 ## 技术路线
 
@@ -55,29 +55,31 @@ Laya.app
 
 ## Backlog
 
-按 Phase 拆分，每个 issue 自带验收标准。
+按 Phase 拆分，每个 issue 自带验收标准与前置依赖。
 
-| Phase | Issue |
-|---|---|
-| 0 基线 | 固定基线：Laya-MLX commit、依赖锁定与 extras 范围 |
-| 0 Spike | 内嵌 CPython + MLX 在 App Bundle 内跑通推理（关键门槛） |
-| 0 基线 | 确认目标平台矩阵：macOS 最低版本 / Apple Silicon / MLX wheel / Python ABI |
-| 1 Packaging | packaging 目录与 Python Runtime 分层构建 + 产物校验 |
-| 2 Runtime | Swift Runtime resolver：Bundle 内 Python 路径与环境变量解析 |
-| 2 Process | Process Manager 与服务生命周期状态机 |
-| 2 Process | 状态协议：区分 process / service / model / model_download |
-| 2 Process | 端口冲突检测与日志收集 |
-| 3 Tray | 菜单栏主菜单 + Dashboard |
-| 3 Tray | Models 页面：已安装模型、下载进度、删除/默认、本地模型目录 |
-| 3 Tray | Logs 面板 + 诊断包导出 |
-| 3 Tray | Settings：开机启动、退出后服务存活、端口、缓存目录、自动重启、网络范围、日志级别 |
-| 4 Models | 模型下载与缓存：可恢复下载、缓存校验、模型就绪状态 |
-| 4 Data | 本地数据目录迁移到 ~/Library/Application Support/Laya |
-| 4 CLI | CLI 统一控制入口（start/stop/restart/status/logs/models/doctor） |
-| 4 API | API contract 与版本策略（HTTP + MCP） |
-| 5 Security | 默认仅监听 127.0.0.1；局域网访问需显式启用 + 访问令牌 |
-| 5 Release | Release 构建：Developer ID 签名 + Notarization + DMG |
-| 5 Test | 测试分层与必测环境矩阵 + 性能稳定性门槛 |
+| Phase | # | Issue |
+|---|---|---|
+| 0 基线 | [#1](https://github.com/mizuka-wu/laya-ui/issues/1) | 固定基线：Laya-MLX commit、依赖锁定与 extras 范围 |
+| 0 Spike | [#2](https://github.com/mizuka-wu/laya-ui/issues/2) | 内嵌 CPython + MLX 在 App Bundle 内跑通推理（**关键门槛**） |
+| 0 基线 | [#3](https://github.com/mizuka-wu/laya-ui/issues/3) | 确认目标平台矩阵：macOS 最低版本 / Apple Silicon / MLX wheel / Python ABI |
+| 1 Packaging | [#4](https://github.com/mizuka-wu/laya-ui/issues/4) | packaging 目录与 Python Runtime 分层构建 + 产物校验 |
+| 2 Runtime | [#5](https://github.com/mizuka-wu/laya-ui/issues/5) | Swift Runtime resolver：Bundle 内 Python 路径与环境变量解析 |
+| 2 Process | [#6](https://github.com/mizuka-wu/laya-ui/issues/6) | Process Manager 与服务生命周期状态机 |
+| 2 Process | [#7](https://github.com/mizuka-wu/laya-ui/issues/7) | 状态协议：区分 process / service / model / model_download |
+| 2 Process | [#8](https://github.com/mizuka-wu/laya-ui/issues/8) | 端口冲突检测与日志收集 |
+| 3 Tray | [#9](https://github.com/mizuka-wu/laya-ui/issues/9) | 菜单栏主菜单 + Dashboard |
+| 3 Tray | [#10](https://github.com/mizuka-wu/laya-ui/issues/10) | Models 页面：已安装模型、下载进度、删除/默认、本地模型目录 |
+| 3 Tray | [#11](https://github.com/mizuka-wu/laya-ui/issues/11) | Logs 面板 + 诊断包导出 |
+| 3 Tray | [#12](https://github.com/mizuka-wu/laya-ui/issues/12) | Settings：开机启动、退出后服务存活、端口、缓存目录、自动重启、网络范围、日志级别 |
+| 4 Models | [#13](https://github.com/mizuka-wu/laya-ui/issues/13) | 模型下载与缓存：可恢复下载、缓存校验、模型就绪状态 |
+| 4 Data | [#14](https://github.com/mizuka-wu/laya-ui/issues/14) | 本地数据目录迁移到 ~/Library/Application Support/Laya |
+| 4 CLI | [#15](https://github.com/mizuka-wu/laya-ui/issues/15) | CLI 统一控制入口（start/stop/restart/status/logs/models/doctor） |
+| 4 API | [#16](https://github.com/mizuka-wu/laya-ui/issues/16) | API contract 与版本策略（HTTP + MCP） |
+| 5 Security | [#17](https://github.com/mizuka-wu/laya-ui/issues/17) | 默认仅监听 127.0.0.1；局域网访问需显式启用 + 访问令牌 |
+| 5 Release | [#18](https://github.com/mizuka-wu/laya-ui/issues/18) | Release 构建：Developer ID 签名 + Notarization + DMG |
+| 5 Test | [#19](https://github.com/mizuka-wu/laya-ui/issues/19) | 测试分层与必测环境矩阵 + 性能稳定性门槛 |
+
+关键路径：#1 → #2（Spike 门槛，不通过则停下重排期）→ #4 → #5 → #6 → #7 → #9 / #13 / #15。其余：#3 依赖 #1；#8 #12 #14 依赖 #6 #7；#10 依赖 #13；#11 依赖 #8；#16 依赖 #1；#17 依赖 #12；#18 依赖 #4 + #5；#19 依赖 #2 + #4 + #6。
 
 ## 排期参考
 
@@ -94,5 +96,6 @@ Phase 0 的打包 Spike 是决定后续排期的关键门槛：只要能在没�
 
 - [Laya-MLX](https://github.com/mizorewww/laya-mlx) — 被改造的项目
 - [oMLX](https://github.com/jundot/omlx) — 参考实现（参考其架构与构建机制，不是照搬工程结构）
+- [oMLX 源码入口](https://github.com/jundot/omlx/tree/main/apps/omlx-mac) — `PythonRuntime.swift`（Runtime 解析）、`ServerProcess.swift`（进程生命周期）、`AppDelegate.swift`（Tray 与服务管理职责划分）、`Scripts/build.sh`（构建与签名）、`packaging/`（venvstacks 分层）
 
 > `main` 分支会持续变化。实施时应记录 Laya-MLX 与 oMLX 的具体 commit SHA，并以固定 commit 复核源码、依赖与构建行为。
