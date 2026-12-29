@@ -1,0 +1,98 @@
+# laya-ui
+
+Laya-MLX 本地服务化与 macOS Tray 客户端改造的规划与跟踪仓库。
+
+目标：把 Laya-MLX 从"开发者命令行工具"改造成面向 Apple Silicon Mac 用户的本地推理服务产品 —— 用户下载安装一个 macOS 应用即可启动和管理 Laya 服务，不需要自行安装、配置 Python、MLX 或项目依赖。
+
+完整背景与决策依据见 [docs/laya-mlx-local-service-tray-refactor-report.md](docs/laya-mlx-local-service-tray-refactor-report.md)。实现 backlog 拆在本仓库的 [issues](../../issues) 里。
+
+## 技术路线
+
+- 保留现有 Python/MLX 推理实现，**不重写推理引擎**。
+- 将 CPython、Laya-MLX 及其运行依赖打包进 `.app`（不是"把 Python 编译成原生程序"，而是交付一套锁定并验证过的 Python 运行环境）。
+- Swift + SwiftUI 实现菜单栏客户端（Tray）。
+- Swift 进程管理器负责启动、停止、健康检查、日志与异常恢复。
+- HTTP/MCP 服务复用仓库已有实现。
+- 模型权重与安装包分离，首次使用时下载并缓存。
+
+## 首发范围
+
+| 项目 | 第一阶段 |
+|---|---|
+| 操作系统 | macOS 14+（最终以锁定的 MLX 版本实际兼容矩阵为准） |
+| CPU | Apple Silicon（arm64，M 系列） |
+| Python | 内嵌 CPython 3.11 或经验证的更新版本 |
+| 推理后端 | MLX |
+| 网络 | 默认仅 localhost |
+| 模型来源 | Hugging Face Hub，支持本地模型路径 |
+| 安装方式 | 签名 + Notarization 后的 DMG |
+
+## 暂不纳入首发范围
+
+Windows / Linux、Intel Mac、云端模型托管、多用户远程服务、复杂模型市场、推理引擎重写、自定义 Metal Kernel 优化。
+
+MVP 阶段也不做：完整 Web 管理后台、复杂用户权限、多实例集群、在线模型市场、自动更新 Python 依赖、运行时动态安装任意 Python 包。
+
+## 目标架构
+
+```text
+Laya.app
+├── Tray Client (SwiftUI)        菜单栏状态 / Start-Stop-Restart / 模型管理 / 日志 / 设置
+├── Process Manager (Swift)      Runtime 路径解析 / 子进程启停 / 健康检查 / 端口冲突 / 日志 / 崩溃恢复
+└── Contents/Resources/Python/   CPython Runtime + Python dependency layers + Laya-MLX package
+
+独立后台服务进程
+└── laya-mlx-serve               HTTP API / Router / Model Loader / MLX inference / Model Cache / Health Endpoint
+```
+
+### 关键架构约束
+
+1. **Tray 与 Runtime 解耦**（最重要的约束）：Tray 是管理界面，不是推理运行时；Python 服务是独立子进程，不依赖 Tray 的内存状态。
+2. **状态以实际进程 + 健康检查为准**：不能仅凭 PID 文件判断服务正常；Tray 重开时通过 PID、健康检查与状态接口重新发现服务。
+3. **区分"服务可用"与"模型就绪"**：`process_status` / `service_status` / `model_status` / `model_download_status` 四层状态各自独立。
+4. **可变数据不进 `.app`**：`~/Library/Application Support/Laya/{config,logs,models,cache,runtime-state}`。
+5. **默认仅监听 `127.0.0.1`**：局域网访问必须用户显式启用并配访问控制；端口冲突不得静默切换端口。
+
+## Backlog
+
+按 Phase 拆分，每个 issue 自带验收标准。
+
+| Phase | Issue |
+|---|---|
+| 0 基线 | 固定基线：Laya-MLX commit、依赖锁定与 extras 范围 |
+| 0 Spike | 内嵌 CPython + MLX 在 App Bundle 内跑通推理（关键门槛） |
+| 0 基线 | 确认目标平台矩阵：macOS 最低版本 / Apple Silicon / MLX wheel / Python ABI |
+| 1 Packaging | packaging 目录与 Python Runtime 分层构建 + 产物校验 |
+| 2 Runtime | Swift Runtime resolver：Bundle 内 Python 路径与环境变量解析 |
+| 2 Process | Process Manager 与服务生命周期状态机 |
+| 2 Process | 状态协议：区分 process / service / model / model_download |
+| 2 Process | 端口冲突检测与日志收集 |
+| 3 Tray | 菜单栏主菜单 + Dashboard |
+| 3 Tray | Models 页面：已安装模型、下载进度、删除/默认、本地模型目录 |
+| 3 Tray | Logs 面板 + 诊断包导出 |
+| 3 Tray | Settings：开机启动、退出后服务存活、端口、缓存目录、自动重启、网络范围、日志级别 |
+| 4 Models | 模型下载与缓存：可恢复下载、缓存校验、模型就绪状态 |
+| 4 Data | 本地数据目录迁移到 ~/Library/Application Support/Laya |
+| 4 CLI | CLI 统一控制入口（start/stop/restart/status/logs/models/doctor） |
+| 4 API | API contract 与版本策略（HTTP + MCP） |
+| 5 Security | 默认仅监听 127.0.0.1；局域网访问需显式启用 + 访问令牌 |
+| 5 Release | Release 构建：Developer ID 签名 + Notarization + DMG |
+| 5 Test | 测试分层与必测环境矩阵 + 性能稳定性门槛 |
+
+## 排期参考
+
+| 交付级别 | 估算 |
+|---|---:|
+| 打包技术验证 | 2–4 个工作日 |
+| 内部 MVP（能安装、启动、调用） | 2–3 周 |
+| 可公开分发的 macOS MVP | 4–6 周 |
+| 更成熟的正式版本 | 6–8 周以上 |
+
+Phase 0 的打包 Spike 是决定后续排期的关键门槛：只要能在没有系统 Python 的 Apple Silicon Mac 上，用 App 内嵌 Python 成功加载 MLX、加载模型并完成推理，就可以进入 Swift Tray 与正式打包阶段。
+
+## 参考
+
+- [Laya-MLX](https://github.com/mizorewww/laya-mlx) — 被改造的项目
+- [oMLX](https://github.com/jundot/omlx) — 参考实现（参考其架构与构建机制，不是照搬工程结构）
+
+> `main` 分支会持续变化。实施时应记录 Laya-MLX 与 oMLX 的具体 commit SHA，并以固定 commit 复核源码、依赖与构建行为。
