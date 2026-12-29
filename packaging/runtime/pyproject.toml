@@ -1,0 +1,27 @@
+# 产品内嵌 Runtime 的 Python 依赖层清单（Service Layer）。
+#
+# 这里声明的是「要进 .app 的 Python 依赖」，不是开发环境依赖：
+# torch / transformers / safetensors / pytest / matplotlib / pyarrow / ruff 等
+# 参考实现与测试依赖刻意不在此列（issue #1 验收：测试依赖不得进入产品包）。
+# mlx.core 自带 safetensors 读取与 Metal 后端，因此不需要 safetensors / torch。
+#
+# 构建脚本用 `uv export` 把 uv.lock 展开成 requirements.lock.txt 后再安装，
+# 保证每次构建的依赖图与 lockfile 一致（issue #1 验收：依赖变更可通过 lockfile diff 追踪）。
+[project]
+name = "laya-runtime-service"
+version = "0.13.0"
+description = "Embedded Python runtime for the Laya macOS service process (HTTP + MCP)"
+requires-python = ">=3.11,<3.14"
+dependencies = [
+  # 基线 = Laya-MLX main@c290ba1（发行版本 0.13.0，上游 API 基线 v0.6.0）。
+  # PyPI 上最新只有 0.12.0，因此按 commit 从 git 取源码，避免与上游 main 漂移。
+  # 换基线时同时改这里并重新 `uv lock`，lockfile diff 即依赖变更审计。
+  "laya-mlx[serve,mcp] @ git+https://github.com/mizorewww/laya-mlx.git@c290ba1ba098b658894d093c806779f6320055b2",
+]
+
+[tool.uv]
+# 依赖层不是可安装的 Python 包，只作为 Runtime 构建的锁定输入。
+package = false
+# 只在 Apple Silicon macOS 上解析与构建：MLX 的 wheel 也只发布 darwin/arm64，
+# 且上游 pyproject 用同样的 marker 限定 MLX 依赖。
+environments = ["sys_platform == 'darwin' and platform_machine == 'arm64'"]
