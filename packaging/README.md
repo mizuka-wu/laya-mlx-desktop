@@ -105,14 +105,30 @@ lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本�
 
 ## Swift 侧
 
-`../apps/laya-mac` 是个 SwiftPM 包，三个 target：
+`../apps/laya-mac` 是个 SwiftPM 包，五个 target：
 
 - `LayaRuntime`：解析 `.app` 内的 Python 路径并重建子进程环境。解析失败就报错，
   **不回退到系统 Python**；包内有内嵌 Runtime 时，任何 `LAYA_RUNTIME_DIR` 覆盖
   都排在它后面，否则"用哪个 Python"就取决于这台机器上残留了什么环境变量。
 - `laya-ctl doctor runtime`：把解析结果打出来（`--bundle` 指 .app，`--runtime`
   指开发机的 Runtime 目录）。`build_all.sh` 的第 5 步会拿它对着真实产物跑一遍。
-- `LayaRuntimeChecks`：自检，`swift run LayaRuntimeChecks` 跑，失败时非 0 退出。
+- `ServiceCore`：服务生命周期状态机、四层状态协议（process / service / model /
+  model_download）、健康检查、端口占用检测、进程树终止、日志脱敏。
+- `ServiceCoreChecks`、`LayaRuntimeChecks`：自检，`swift run <target>` 跑，
+  失败时非 0 退出。
+
+### ServiceCore 里几个不显然的判断
+
+- **503 与 401 不算服务掉了**。上游 `/health` 不占 admission 槽位，503 只说明
+  并发满了；配了 `LAYA_API_KEY` 时 `/health` 回 `{"status":"ok"}`（不带 `loaded`
+  键），把它读成"模型未加载"会让 Tray 在模型明明已加载时长期报错。
+- **健康检查连续 3 次探不到才算故障**。单 worker 池上 `/health` 会被一个大请求
+  挤到排队，一次超时不代表服务死了。
+- **终止走进程组**。服务会 fork 出干活的子进程，只杀父进程会留下孤儿继续占端口，
+  下一次启动就撞上端口冲突。macOS 上没有"列子进程"的 API，所以用
+  `posix_spawn` + `POSIX_SPAWN_SETPGROUP` 从源头解决，停止时 `killpg`。
+- **僵尸进程算已退出**。子进程退出后在被人回收之前仍留在进程表里，那时
+  `kill(pid, 0)` 仍然成功；只看它就会把"已经崩了"读成"还在跑"，既不报错也不重启。
 
 没有 XCTest / swift-testing 测试 target 是刻意的：只装 Command Line Tools 的机器
 上两者都不可用（XCTest.framework 不随 CLT 分发，swift-testing 的宏插件也找不到），

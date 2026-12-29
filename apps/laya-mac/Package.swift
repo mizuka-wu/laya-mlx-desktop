@@ -20,6 +20,9 @@ let package = Package(
     targets: [
         // Runtime 解析：纯 Foundation，不依赖 AppKit，可以单独跑。
         .target(name: "LayaRuntime"),
+        // 服务生命周期状态机 + 四层状态协议 + 健康检查（issue #6 #7 #8）。
+        // 与 LayaRuntime 一样是纯 Foundation，不依赖 AppKit，可以单独跑。
+        .target(name: "ServiceCore"),
         // 开发机与 CI 上的检查入口（laya-ctl doctor runtime）。
         .executableTarget(
             name: "laya-ctl",
@@ -29,6 +32,11 @@ let package = Package(
         .executableTarget(
             name: "LayaRuntimeChecks",
             dependencies: ["LayaRuntime"]
+        ),
+        // ServiceCore 的自检；`swift run ServiceCoreChecks` 失败时非 0 退出。
+        .executableTarget(
+            name: "ServiceCoreChecks",
+            dependencies: ["ServiceCore"]
         ),
     ]
 )

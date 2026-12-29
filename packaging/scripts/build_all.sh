@@ -71,6 +71,7 @@ if command -v swift >/dev/null 2>&1 && [ -f "$ROOT/apps/laya-mac/Package.swift" 
     cd "$ROOT/apps/laya-mac"
     swift build -c release >/dev/null 2>&1 || { say "Swift 包编译失败"; exit 1; }
     ./.build/release/LayaRuntimeChecks
+    ./.build/release/ServiceCoreChecks
     ./.build/release/laya-ctl doctor runtime --bundle "$APP"
   ) || fail "Swift 侧自检未通过"
 else
