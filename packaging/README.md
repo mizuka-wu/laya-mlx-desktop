@@ -1,6 +1,8 @@
 # packaging
 
-Runtime 打包与验证脚本。Phase 0 的内容都在这里；Swift 客户端在 `apps/laya-mac`（Phase 3 接入）。
+Runtime 打包与验证脚本。Swift 侧的 Runtime resolver 与 `laya-ctl` 在 `../apps/laya-mac`
+（SwiftPM 包），两边共用同一套 Runtime 布局：`runtime_env.sh` 是脚本侧的单一来源，
+Swift 侧以它为对照实现。
 
 ## 目录
 
@@ -14,7 +16,7 @@ packaging/
 │   ├── check_env.sh          环境检测：架构 / 系统版本 / 包内 Runtime 能否执行
 │   ├── build_runtime.sh      构建两层：解释器层 + 依赖层，并写构建指纹
 │   ├── build_app.sh          把两层装进 .app，并生成服务启动器
-│   ├── build_all.sh          一条命令跑完 4 步（发版与 CI 用 --fresh）
+│   ├── build_all.sh          一条命令跑完 5 步（发版与 CI 用 --fresh）
 │   ├── verify_runtime.sh     产物校验：架构 / 最低部署目标 / 签名 / 依赖混入
 │   ├── verify_layer.py       拿构建指纹核对产物：依赖集合、Python ABI、体积
 │   └── run_spike.sh          在 .app 内跑冒烟测试 + HTTP + MCP
@@ -29,9 +31,10 @@ brew install uv                                   # 只在第一台机器上需�
 ./packaging/scripts/build_all.sh --fresh --model-root "$PWD/build/models"
 ```
 
-`build_all.sh` 依次跑 Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟；
-四个脚本也能单独跑。不带 `--fresh` 时复用 `build/runtime`（省几分钟，只适合
-改 Swift/UI 的开发构建），带 `--fresh` 时整层重建 —— **发版与 CI 必须用后者**。
+`build_all.sh` 依次跑 Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟 → Swift 自检
+（没有 swift 工具链时跳过最后一步）；各步也能单独跑。不带 `--fresh` 时复用
+`build/runtime`（省几分钟，只适合改 Swift/UI 的开发构建），带 `--fresh` 时整层
+重建 —— **发版与 CI 必须用后者**。
 
 `LAYA_MACOS_MIN` 默认 27.0，与"只支持最新 macOS 主版本"一致：构建机与目标
 系统同版本时，产物校验里的部署目标检查天然通过，它拦的是在更新的系统上
@@ -99,6 +102,21 @@ lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本�
 包内 CPython 无法执行、Metal 后端的最低部署目标高于当前系统。最后两条是
 构建机与目标系统不一致的早期信号：没有它们，用户只会看到一段
 `mach-o file, but is an incompatible platform` 的 dyld 报错。
+
+## Swift 侧
+
+`../apps/laya-mac` 是个 SwiftPM 包，三个 target：
+
+- `LayaRuntime`：解析 `.app` 内的 Python 路径并重建子进程环境。解析失败就报错，
+  **不回退到系统 Python**；包内有内嵌 Runtime 时，任何 `LAYA_RUNTIME_DIR` 覆盖
+  都排在它后面，否则"用哪个 Python"就取决于这台机器上残留了什么环境变量。
+- `laya-ctl doctor runtime`：把解析结果打出来（`--bundle` 指 .app，`--runtime`
+  指开发机的 Runtime 目录）。`build_all.sh` 的第 5 步会拿它对着真实产物跑一遍。
+- `LayaRuntimeChecks`：自检，`swift run LayaRuntimeChecks` 跑，失败时非 0 退出。
+
+没有 XCTest / swift-testing 测试 target 是刻意的：只装 Command Line Tools 的机器
+上两者都不可用（XCTest.framework 不随 CLT 分发，swift-testing 的宏插件也找不到），
+`swift test` 直接编译失败，所以自检做成可执行 target。
 
 ## 已知坑
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 一条命令跑完整链路：Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟。
+# 一条命令跑完整链路：Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟 → Swift 自检。
 #
 #   packaging/scripts/build_all.sh [选项]
 #
@@ -38,28 +38,43 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-export LAYA_RUNTIME_DIR="$RUNTIME_DIR"
+# 故意不把 Runtime 路径放进环境：子进程环境里出现 PYTHONPATH / LAYA_RUNTIME_DIR
+# 这类键，就意味着"用哪个 Python"取决于这台机器（#5 的验收）。
 [ -n "$PYTHON_VERSION" ] && export LAYA_PYTHON_VERSION="$PYTHON_VERSION"
 export LAYA_RUNTIME_STRIP="$STRIP"
 
 if [ "$FRESH" = 1 ] || [ ! -x "$RUNTIME_DIR/runtime/bin/python3.13" ]; then
-  say "1/4 构建 Runtime（${PYTHON_VERSION:-默认版本}，裁剪 ${STRIP}）"
+  say "1/5 构建 Runtime（${PYTHON_VERSION:-默认版本}，裁剪 ${STRIP}）"
   "$SCRIPTS/build_runtime.sh" "$RUNTIME_DIR" || fail "Runtime 构建失败"
 else
-  say "1/4 复用已有 Runtime（开发构建；发版请加 --fresh）"
+  say "1/5 复用已有 Runtime（开发构建；发版请加 --fresh）"
 fi
 
-say "2/4 组装 .app"
+say "2/5 组装 .app"
 LAYA_RUNTIME_FRESH=0 "$SCRIPTS/build_app.sh" "$APP" || fail ".app 组装失败"
 
-say "3/4 校验产物"
+say "3/5 校验产物"
 "$SCRIPTS/verify_runtime.sh" "$APP" || fail "产物校验未通过"
 
-say "4/4 包内冒烟"
+say "4/5 包内冒烟"
 if [ -n "$MODEL_ROOT" ]; then
   "$SCRIPTS/run_spike.sh" --app "$APP" --model-root "$MODEL_ROOT" || fail "包内冒烟未通过"
 else
   "$SCRIPTS/run_spike.sh" --app "$APP" --skip-http || fail "包内冒烟未通过"
+fi
+
+# 5) Swift 侧：确认 Tray 侧的 resolver 解析到的就是上面组装出来的那份 Runtime。
+#    没有 Swift 工具链时跳过（Runtime 链路本身不依赖它）。
+say "5/5 Swift 侧自检"
+if command -v swift >/dev/null 2>&1 && [ -f "$ROOT/apps/laya-mac/Package.swift" ]; then
+  (
+    cd "$ROOT/apps/laya-mac"
+    swift build -c release >/dev/null 2>&1 || { say "Swift 包编译失败"; exit 1; }
+    ./.build/release/LayaRuntimeChecks
+    ./.build/release/laya-ctl doctor runtime --bundle "$APP"
+  ) || fail "Swift 侧自检未通过"
+else
+  say "跳过（没有 swift 工具链，或没有 apps/laya-mac）"
 fi
 
 say "完成：$APP"
