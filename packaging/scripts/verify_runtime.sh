@@ -87,6 +87,22 @@ else
   say "依赖层 $(du -sh "$SITE" | cut -f1)，$(find "$SITE" -type f | wc -l | tr -d ' ') 个文件"
 fi
 
+# 构建输入指纹比对：产物里装的必须就是 lockfile 里那批包（issue #4 的验收）。
+LAYER_CHECK="$ROOT/packaging/scripts/verify_layer.py"
+if [ -f "$LAYER_CHECK" ]; then
+  EMBEDDED="$TARGET/Contents/Resources/Python/runtime/bin/python3.13"
+  [ -x "$EMBEDDED" ] || EMBEDDED="$TARGET/runtime/bin/python3.13"
+  say "比对构建指纹与 Python ABI"
+  if [ -x "$EMBEDDED" ]; then
+    "$EMBEDDED" "$LAYER_CHECK" "$TARGET" "$MACOS_MIN" || FAILED=1
+  elif command -v python3 >/dev/null 2>&1; then
+    warn "内嵌解释器不可用，改用开发机 python3 比对（正式构建不应依赖它）"
+    python3 "$LAYER_CHECK" "$TARGET" "$MACOS_MIN" || FAILED=1
+  else
+    fail "既没有内嵌解释器也没有 python3，无法比对构建指纹"
+  fi
+fi
+
 if [ "$FAILED" = 0 ]; then
   say "通过"
 else

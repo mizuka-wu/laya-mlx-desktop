@@ -29,6 +29,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/bin" "$RES/Python"
 cp -R "$RUNTIME/runtime" "$RES/Python/runtime"
 cp -R "$RUNTIME/layers" "$RES/Python/layers"
+# 构建输入指纹跟着产物一起走：产物校验与诊断包导出（#11）都要读它。
+if [ -f "$RUNTIME/runtime-manifest.json" ]; then
+  cp "$RUNTIME/runtime-manifest.json" "$RES/Python/runtime-manifest.json"
+fi
+
 # 冒烟测试与环境契约都放在包内执行：这样「sys.path 是否越出 .app」才是可验证的。
 cp "$ROOT/packaging/spike/smoke_test.py" "$RES/bin/smoke_test.py"
 cp "$ROOT/packaging/scripts/runtime_env.sh" "$RES/bin/runtime_env.sh"

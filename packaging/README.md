@@ -12,9 +12,11 @@ packaging/
 ├── scripts/
 │   ├── runtime_env.sh        Runtime 布局契约：解释器路径 / 依赖层 / 字节码策略
 │   ├── check_env.sh          环境检测：架构 / 系统版本 / 包内 Runtime 能否执行
-│   ├── build_runtime.sh      构建两层：解释器层 + 依赖层
+│   ├── build_runtime.sh      构建两层：解释器层 + 依赖层，并写构建指纹
 │   ├── build_app.sh          把两层装进 .app，并生成服务启动器
+│   ├── build_all.sh          一条命令跑完 4 步（发版与 CI 用 --fresh）
 │   ├── verify_runtime.sh     产物校验：架构 / 最低部署目标 / 签名 / 依赖混入
+│   ├── verify_layer.py       拿构建指纹核对产物：依赖集合、Python ABI、体积
 │   └── run_spike.sh          在 .app 内跑冒烟测试 + HTTP + MCP
 └── spike/
     └── smoke_test.py         包内执行的检查：环境隔离 → Metal → 模型 → 推理
@@ -24,15 +26,16 @@ packaging/
 
 ```bash
 brew install uv                                   # 只在第一台机器上需要
-./packaging/scripts/build_runtime.sh              # 407 MB，约 6 分钟（取决于网络）
-./packaging/scripts/build_app.sh                  # → build/LayaSpike.app
-./packaging/scripts/verify_runtime.sh             # 产物校验
-./packaging/scripts/run_spike.sh --model-root "$PWD/build/models"
+./packaging/scripts/build_all.sh --fresh --model-root "$PWD/build/models"
 ```
 
-四步都应通过。`LAYA_MACOS_MIN` 默认 27.0，与"只支持最新 macOS 主版本"一致：
-构建机与目标系统同版本，所以第 4 步在 macOS 27 的机器上天然通过，
-它拦的是在更新的系统上构建、或混进了跨版本 wheel 的产物。
+`build_all.sh` 依次跑 Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟；
+四个脚本也能单独跑。不带 `--fresh` 时复用 `build/runtime`（省几分钟，只适合
+改 Swift/UI 的开发构建），带 `--fresh` 时整层重建 —— **发版与 CI 必须用后者**。
+
+`LAYA_MACOS_MIN` 默认 27.0，与"只支持最新 macOS 主版本"一致：构建机与目标
+系统同版本时，产物校验里的部署目标检查天然通过，它拦的是在更新的系统上
+构建、或混进了跨版本 wheel 的产物。
 
 测试用 checkpoint 不进仓库也不进 `.app`，手动放到 `build/models/laya/`：
 
@@ -65,6 +68,18 @@ LayaSpike.app/Contents/
    解析标准库（实测 `sys.prefix` 落在 `.app` 内），少一个环境变量少一个失败点。
 3. **`PYTHONDONTWRITEBYTECODE=1`。** `.app` 一旦签名，往包内写 `__pycache__`
    会破坏签名密封范围；`run_spike.sh` 会比较运行前后的 `__pycache__` 数量。
+
+## 构建指纹
+
+`build_runtime.sh` 生成 `runtime-manifest.json`，记录 CPython 版本与 ABI、目标
+macOS 档、依赖清单（`name==version`）、依赖层的文件数与字节数；`build_app.sh`
+把它一并复制进 `.app`。`verify_runtime.sh` 用 `verify_layer.py` 拿这份指纹做三件
+事：确认产物是为支持范围内的那档系统构建的、核对 site-packages 里的包与
+lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本一致。
+
+要防的是这类漂移：手工往 `layers/` 里 `cp` 一个 wheel、换了 `uv.lock` 却复用
+旧 Runtime、在别的 macOS 版本上构建。没有指纹比对，"验证过的 Runtime"和
+"发出去的 Runtime"可以悄悄变成两套东西，而冒烟测试只会对前者成立。
 
 ## 环境检测
 

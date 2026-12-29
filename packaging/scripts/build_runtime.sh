@@ -23,6 +23,8 @@ OUT="${1:-$ROOT/build/runtime}"
 MANIFEST="$ROOT/packaging/runtime"
 PYTHON_VERSION="${LAYA_PYTHON_VERSION:-3.13.18}"
 PYTHON_DIR="cpython-${PYTHON_VERSION}-macos-aarch64-none"
+# 只支持最新的 macOS 主版本：构建机与目标系统必须同版本，默认取当前机器。
+MACOS_MIN="${LAYA_MACOS_MIN:-27.0}"
 PY_CACHE="$ROOT/build/pythons"
 
 say() { printf '\033[36m[runtime]\033[0m %s\n' "$*"; }
@@ -72,7 +74,7 @@ fi
 
 # 4) 构建输入指纹：依赖版本 + 体积 + 原生二进制清单，供 verify 与回归对比使用。
 say "写 runtime-manifest.json"
-"$PY" - "$OUT" "$MANIFEST/uv.lock" <<'PY' > "$OUT/runtime-manifest.json"
+"$PY" - "$OUT" "$MANIFEST/uv.lock" "$MACOS_MIN" <<'PY' > "$OUT/runtime-manifest.json"
 import hashlib
 import json
 import platform
@@ -81,19 +83,33 @@ from pathlib import Path
 
 out = Path(sys.argv[1])
 lock = Path(sys.argv[2])
+target_macos = sys.argv[3]
 site = out / "layers/service/lib/python3.13/site-packages"
-dists = sorted(p.name[: -len(".dist-info")] for p in site.glob("*.dist-info") if p.is_dir())
+
+
+def dist_key(path: Path) -> str:
+    """把 numpy-2.4.6.dist-info 写成 numpy==2.4.6，便于与 lockfile 对照。"""
+    name = path.name[: -len(".dist-info")]
+    stem, _, version = name.rpartition("-")
+    return f"{stem}=={version}" if version else name
+
+
+dists = sorted(dist_key(p) for p in site.glob("*.dist-info") if p.is_dir())
 files = [path for path in site.rglob("*") if path.is_file()]
 natives = [path for path in site.rglob("*") if path.suffix in (".so", ".dylib")]
+abi = f"cp{platform.python_version().split('.')[0]}{platform.python_version().split('.')[1]}"
 print(
     json.dumps(
         {
+            "schema": 1,
             "python": {
                 "version": platform.python_version(),
+                "abi": abi,
                 "implementation": platform.python_implementation(),
                 "arch": platform.machine(),
                 "build": "python-build-standalone",
             },
+            "target_macos": target_macos,
             "lockfile_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
             "distributions": dists,
             "layer_files": len(files),
