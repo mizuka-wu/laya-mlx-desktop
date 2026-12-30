@@ -634,6 +634,81 @@ final class CheckRunner {
             return true
         }
 
+        check("日志按级别过滤：Traceback 这种没有级别词的行算错误") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("级别过滤"))
+            try? files.createDirectory(at: paths.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let text = """
+            INFO:     Application startup complete.
+            WARNING: 模型 routing 还在加载，稍后重试
+            ERROR: Connection refused
+            Traceback (most recent call last):
+            """
+            try? text.write(to: paths.logFile, atomically: true, encoding: .utf8)
+            let store = LogStore(file: paths.logFile)
+            let errors = store.tail(level: .error)
+            guard errors.count == 2,
+                errors.contains(where: { $0.contains("refused") }),
+                errors.contains(where: { $0.contains("Traceback") })
+            else { return false }
+            // 面板显示的是过滤之后的内容，复制的也是它：这里漏一行，用户就少看一行。
+            return store.tail(level: .warning).count == 1 && store.tail().count == 4
+        }
+
+        check("窗口切在行中间时丢掉半行，面板里的每一行都是磁盘上的整行") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("滚动不丢行"))
+            try? files.createDirectory(at: paths.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let text = (0..<200).map {
+                "第 \($0) 行：这一行足够长，长到 200 字节的窗口一定会把它从中间切开"
+            }.joined(separator: "\n")
+            try? text.write(to: paths.logFile, atomically: true, encoding: .utf8)
+            let store = LogStore(file: paths.logFile)
+            let window = store.tail(maxBytes: 200, level: nil)
+            let onDisk = text.split(separator: "\n").map(String.init)
+            guard !window.isEmpty, window.count < onDisk.count else { return false }
+            return window.allSatisfy { onDisk.contains($0) }
+        }
+
+        check("诊断包默认打掉凭据，关掉调试模式之后连绝对路径也不带（SEC-03）") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("诊断包"))
+            try? files.createDirectory(at: paths.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let token = "hf_abcdefghijklmnopqrstuvwxyz123456"
+            let key = "laya-secret-api-key-value"
+            let home = NSHomeDirectory()
+            let text = """
+            读取 \(home)/Library/Application Support/Laya/models 失败，Authorization: Bearer \(key)
+            下载失败：hf_abcdefghijklmnopqrstuvwxyz123456
+            """
+            try? text.write(to: paths.logFile, atomically: true, encoding: .utf8)
+            let store = LogStore(file: paths.logFile)
+            let status = ServiceStatus()
+
+            let open = Diagnostics.contents(
+                of: store, status: status, options: Diagnostics.Options(secrets: [key]))
+            guard !open.log.contains(token), !open.log.contains(key) else { return false }
+            guard open.log.contains(home) else { return false }
+
+            let closed = Diagnostics.contents(
+                of: store, status: status,
+                options: Diagnostics.Options(includePaths: false, secrets: [key]))
+            guard !closed.log.contains(home), !closed.environment.contains(home) else { return false }
+            return closed.log.contains("~")
+        }
+
+        check("诊断包打成 zip，用户双击就能解开") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("打包"))
+            try? files.createDirectory(at: paths.logFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? "INFO: 启动完成\n".write(to: paths.logFile, atomically: true, encoding: .utf8)
+            let contents = Diagnostics.contents(
+                of: LogStore(file: paths.logFile), status: ServiceStatus())
+            let out = scratch.appendingPathComponent("导出")
+            try? files.createDirectory(at: out, withIntermediateDirectories: true)
+            guard case let .success(archive) = Diagnostics.export(contents, to: out) else { return false }
+            guard archive.lastPathComponent.hasSuffix(".zip"),
+                let size = try? FileManager.default.attributesOfItem(atPath: archive.path)[.size] as? Int
+            else { return false }
+            return size > 200
+        }
+
         check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
             guard let service = FakeService() else { return false }
             defer { service.close() }

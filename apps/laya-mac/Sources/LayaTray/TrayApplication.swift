@@ -16,6 +16,8 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem?
     private var menu: NSMenu?
     private var window: NSWindow?
+    private var logsWindow: NSWindow?
+    private var logPanel: LogPanel?
     private var state: TrayState?
     private var target = ServiceTarget()
 
@@ -104,10 +106,14 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         dashboard.target = self
         menu.addItem(dashboard)
 
-        let logs = NSMenuItem(title: "打开日志", action: #selector(openLogs), keyEquivalent: "l")
-        logs.target = self
-        logs.isEnabled = FileManager.default.fileExists(atPath: LayaPaths().logFile.path)
-        menu.addItem(logs)
+        // 日志面板与"在访达里打开目录"是两个动作：前者看，后者翻文件。
+        let panel = NSMenuItem(title: "日志面板", action: #selector(showLogs), keyEquivalent: "l")
+        panel.target = self
+        menu.addItem(panel)
+
+        let folder = NSMenuItem(title: "打开日志目录", action: #selector(openLogFolder), keyEquivalent: "")
+        folder.target = self
+        menu.addItem(folder)
 
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出 Laya", action: #selector(quit), keyEquivalent: "q")
@@ -157,8 +163,34 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
-    @objc private func openLogs() {
-        NSWorkspace.shared.open(LayaPaths().logFile)
+    @objc private func showLogs() {
+        guard let state else { return }
+        if logsWindow == nil {
+            let panel = LogPanel(state: state, paths: LayaPaths(), secrets: secrets())
+            logPanel = panel
+            let shell = NSHostingController(rootView: LogPanelView(panel: panel))
+            let window = NSWindow(contentViewController: shell)
+            window.title = "Laya 日志"
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 720, height: 420))
+            window.center()
+            window.setFrameAutosaveName("LayaLogs")
+            logsWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        logsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openLogFolder() {
+        NSWorkspace.shared.open(LayaPaths().logFile.deletingLastPathComponent())
+    }
+
+    /// 诊断包里要整段打掉的值：Bearer 凭据与 Hugging Face 的读取令牌（SEC-03）。
+    /// 前者是用户在设置里自己填的，后者可能从父进程环境里带进来，两个都没有
+    /// 可以匹配的形状，只能把值本身交给脱敏器。
+    private func secrets() -> [String] {
+        [target.apiKey, ProcessInfo.processInfo.environment["HF_TOKEN"]].compactMap { $0 }
     }
 
     @objc private func quit() {
