@@ -182,7 +182,7 @@ struct LogPanelView: View {
                 .clipShape(RoundedRectangle(cornerRadius: 4))
                 .onAppear { panel.beginStreaming() }
                 .onDisappear { panel.stopStreaming() }
-                .onChange(of: panel.lines.count) { _ in
+                .onChange(of: panel.lines.count) { _, _ in
                     guard panel.filter != .all || !panel.lines.isEmpty else { return }
                     if let last = panel.lines.indices.last {
                         proxy.scrollTo(last, anchor: .bottom)

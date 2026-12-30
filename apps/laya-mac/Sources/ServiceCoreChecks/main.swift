@@ -778,6 +778,73 @@ final class CheckRunner {
             return overridden.securityProblem == nil
         }
 
+        check("缓存校验分得清完整、没下完、下坏了（#13 MOD-03）") {
+            let hub = scratch.appendingPathComponent("缓存/hub", isDirectory: true)
+            let cache = ModelCache(root: hub)
+            try? files.createDirectory(at: hub, withIntermediateDirectories: true)
+            let manifest = #"{"metadata":{"total_size":200}}"#
+
+            func seed(_ id: String, _ body: (URL, URL) -> Void) {
+                let directory = cache.directory(for: id)
+                let blobs = directory.appendingPathComponent("blobs", isDirectory: true)
+                let snapshot = directory.appendingPathComponent("snapshots/main", isDirectory: true)
+                for url in [blobs, snapshot] {
+                    try? files.createDirectory(at: url, withIntermediateDirectories: true)
+                }
+                body(blobs, snapshot)
+            }
+
+            /// 快照里放的是别名，真数据在 blobs 里：跟着符号链接走才算得出大小。
+            func link(_ name: String, _ blob: String, _ bytes: Int, from blobs: URL, to snapshot: URL) {
+                let target = blobs.appendingPathComponent(blob)
+                try? String(repeating: "x", count: bytes).write(to: target, atomically: true, encoding: .utf8)
+                try? files.createSymbolicLink(
+                    atPath: snapshot.appendingPathComponent(name).path, withDestinationPath: target.path)
+            }
+
+            seed("complete/model") { blobs, snapshot in
+                try? manifest.write(to: snapshot.appendingPathComponent("model.safetensors.index.json"),
+                                    atomically: true, encoding: .utf8)
+                link("part-0.safetensors", "sha-a", 100, from: blobs, to: snapshot)
+                link("part-1.safetensors", "sha-b", 100, from: blobs, to: snapshot)
+            }
+            seed("broken/model") { blobs, snapshot in
+                try? manifest.write(to: snapshot.appendingPathComponent("model.safetensors.index.json"),
+                                    atomically: true, encoding: .utf8)
+                link("part-0.safetensors", "sha-c", 60, from: blobs, to: snapshot)
+            }
+            seed("partial/model") { blobs, _ in
+                try? String(repeating: "x", count: 60)
+                    .write(to: blobs.appendingPathComponent("sha-d.incomplete"), atomically: true, encoding: .utf8)
+            }
+
+            guard cache.readiness(of: "complete/model") == .ready,
+                cache.readiness(of: "broken/model") == .truncated(expected: 200, actual: 60),
+                cache.readiness(of: "partial/model") == .partial(bytes: 60),
+                cache.readiness(of: "absent/model") == .absent
+            else { return false }
+
+            // 一个下坏了的模型不该被报成就绪：那正是"看起来是好的，其实加载不上"。
+            guard cache.state(for: ["complete/model"]) == .ready,
+                cache.state(for: ["broken/model"]) == .failed,
+                cache.state(for: ["absent/model"]) == .queued
+            else { return false }
+
+            // 五分钟之内动过手算"正在下"：一个还在下的模型不该被报成坏了，
+            // 那会让自动重启去杀一个正在下 12 GB 权重的进程。
+            guard cache.state(for: ["partial/model"]) == .downloading else { return false }
+
+            // 一小时没动过手的 .incomplete 不会再自己动，这一条算坏了。
+            let stale = cache.directory(for: "partial/model").appendingPathComponent("blobs/sha-d.incomplete")
+            try? files.setAttributes(
+                [.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: stale.path)
+            guard cache.state(for: ["partial/model"]) == .failed else { return false }
+
+            // 删得掉才算"失败之后能重来"（MOD-02）。
+            guard cache.remove("partial/model") else { return false }
+            return !files.fileExists(atPath: cache.directory(for: "partial/model").path)
+        }
+
         check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
             guard let service = FakeService() else { return false }
             defer { service.close() }

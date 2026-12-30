@@ -219,6 +219,12 @@ public final class ServiceController {
         if machine.snapshot.state == .starting, tracked == nil {
             _ = start(now: now)
         }
+
+        var status = self.status
+        // 第四层看的是缓存目录本身，不是"我以为下完了"：一次中断留下的
+        // .incomplete 会一直待在那儿，而用户要的正是"看得出来它没下完"。
+        status.download = ModelCache(root: configuration.paths.hubCache)
+            .state(for: configuration.expectedModels, now: now)
         return status
     }
 

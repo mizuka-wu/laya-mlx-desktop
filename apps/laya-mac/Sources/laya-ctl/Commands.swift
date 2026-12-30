@@ -176,13 +176,19 @@ enum Commands {
         counter.countStyle = .file
 
         print("缓存     \(paths.hubCache.path)")
-        let entries = (try? FileManager.default.contentsOfDirectory(atPath: paths.hubCache.path)) ?? []
-        for entry in entries.sorted() where entry.hasPrefix("models--") {
-            let directory = paths.hubCache.appendingPathComponent(entry, isDirectory: true)
-            let name = entry
-                .replacingOccurrences(of: "models--", with: "")
-                .replacingOccurrences(of: "--", with: "/")
-            print("  \(name)  \(counter.string(fromByteCount: bytes(in: directory)))")
+        let cache = ModelCache(root: paths.hubCache)
+        let entries = cache.entries()
+        for entry in entries.sorted(by: { $0.id < $1.id }) {
+            // 大小之外还要给一句"能不能加载"：一个 8 GB 的下坏了的权重比一个
+            // 空缓存更危险，因为它看起来是好的。
+            let state = switch cache.readiness(of: entry.id) {
+            case .absent: "空"
+            case let .partial(bytes): "未下完（\(counter.string(fromByteCount: Int64(bytes)))）"
+            case let .truncated(expected, actual):
+                "下坏了（\(counter.string(fromByteCount: Int64(actual))) / \(counter.string(fromByteCount: Int64(expected)))）"
+            case .ready: "完整"
+            }
+            print("  \(entry.id)  \(counter.string(fromByteCount: Int64(entry.bytes)))  \(state)")
         }
         if entries.isEmpty { print("  （空）") }
 
@@ -198,20 +204,6 @@ enum Commands {
         )
         print("已加载   \(loaded(in: outcome))")
         return 0
-    }
-
-    /// `blobs` 里才是真的文件；`snapshots` 下面全是软链接，两边都数会重复计数。
-    private static func bytes(in directory: URL) -> Int64 {
-        let blobs = directory.appendingPathComponent("blobs", isDirectory: true)
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: blobs.path) else {
-            return 0
-        }
-        return names.reduce(Int64(0)) { total, name in
-            let attributes = try? FileManager.default.attributesOfItem(
-                atPath: blobs.appendingPathComponent(name, isDirectory: false).path
-            )
-            return total + ((attributes?[.size] as? NSNumber)?.int64Value ?? 0)
-        }
     }
 
     private static func loaded(in outcome: HealthOutcome) -> String {

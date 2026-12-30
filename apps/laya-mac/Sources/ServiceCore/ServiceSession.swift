@@ -226,9 +226,9 @@ public struct ServiceSession {
 
         switch discover() {
         case .nothing:
-            return machine.status(port: target.port, detail: "没有服务记录")
+            return withDownload(machine.status(port: target.port, detail: "没有服务记录"))
         case .stale(let record):
-            return machine.status(port: record.port, detail: "记录里的进程已经不在了")
+            return withDownload(machine.status(port: record.port, detail: "记录里的进程已经不在了"))
         case .alive(let record):
             let clock = Date().timeIntervalSince1970
             // 先给进程层，再给服务层：一个还活着的 PID 不等于服务能用
@@ -242,8 +242,19 @@ public struct ServiceSession {
                 ),
                 now: clock
             ))
-            return machine.status(port: record.port)
+            return withDownload(machine.status(port: record.port))
         }
+    }
+
+    /// 把第四层补上：缓存里没有的就是没有，正在下的也不算就绪（#13）。
+    ///
+    /// 判断本身在 `ModelCache` 里，`ServiceController` 走的是同一份，所以 Tray
+    /// 与命令行上看到的是同一个答案。
+    private func withDownload(_ status: ServiceStatus) -> ServiceStatus {
+        guard !target.models.isEmpty else { return status }
+        var status = status
+        status.download = ModelCache(root: paths.hubCache).state(for: target.models)
+        return status
     }
 
     /// 一直探到就绪或超时。进程没了就立刻停手，不用一直探到超时为止。
