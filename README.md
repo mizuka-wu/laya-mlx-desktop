@@ -92,6 +92,9 @@ Metal 初始化、本地 checkpoint（807 MB fp16）加载与真实推理，HTTP
 [docs/baseline.md](docs/baseline.md)、[docs/platform-matrix.md](docs/platform-matrix.md)，
 复现步骤见 [packaging/README.md](packaging/README.md)。
 
+HTTP 与 MCP 的接口形状、错误语义与版本策略见 [docs/api-contract.md](docs/api-contract.md)：
+桌面端只消费 `/health`，其余三条推理路径是给调用方直连用的。
+
 测试分层、必测环境矩阵与性能门槛见 [docs/testing.md](docs/testing.md)：
 `packaging/scripts/perf.sh` 跑其中能在开发机上自动跑的那几条，跑不满的（干净机器
 安装、8 小时运行、Intel 与低版本 macOS）在那一份里逐条标了"没测"。
