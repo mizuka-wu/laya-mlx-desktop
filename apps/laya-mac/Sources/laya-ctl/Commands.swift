@@ -65,7 +65,12 @@ enum Commands {
             return deny("找不到可用的内嵌 Python Runtime")
         }
 
-        let session = ServiceSession(target: target(arguments), layout: layout, paths: paths)
+        let target = target(arguments, paths: paths)
+        if let problem = target.securityProblem {
+            return deny(problem)
+        }
+
+        let session = ServiceSession(target: target, layout: layout, paths: paths)
         if restarting {
             // 停不干净也继续往下走：端口没空下来的话，下面会把它报成端口冲突。
             _ = session.stop()
@@ -235,17 +240,23 @@ enum Commands {
 
     // MARK: - 公共部分
 
-    /// 组装一次会话要用的目标。`--port` 不给时用 8000（与上游默认一致）。
-    private static func target(_ arguments: Arguments) -> ServiceTarget {
-        ServiceTarget(
-            host: arguments.option("--host") ?? "127.0.0.1",
-            port: arguments.number("--port", as: UInt16.self) ?? 8000,
+    /// 组装一次会话要用的目标。
+    ///
+    /// 起点是 `settings.json`：用户在设置里把端口改成 8123 之后，命令行不该还
+    /// 去敲 8000——那会让一条健康的服务在 `status` 里显示成"没就绪"。命令行参数
+    /// 仍然优先：脚本里写死的端口是显式意图，比一份磁盘上的文件更硬。
+    private static func target(_ arguments: Arguments, paths: LayaPaths = LayaPaths()) -> ServiceTarget {
+        let (settings, _) = ServiceSettings.load(from: paths.settingsFile)
+        var target = settings.target(
             models: arguments.option("--models")?.split(separator: ",").map {
                 $0.trimmingCharacters(in: .whitespaces)
-            } ?? [],
-            preload: arguments.flag("--no-preload") ? false : nil,
-            apiKey: arguments.option("--api-key")
+            } ?? []
         )
+        if let host = arguments.option("--host") { target.host = host }
+        if let port = arguments.number("--port", as: UInt16.self) { target.port = port }
+        if arguments.flag("--no-preload") { target.preload = false }
+        if let key = arguments.option("--api-key") { target.apiKey = key }
+        return target
     }
 
     /// 找 Runtime。

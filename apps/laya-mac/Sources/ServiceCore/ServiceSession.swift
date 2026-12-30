@@ -49,6 +49,20 @@ public struct ServiceTarget: Equatable, Sendable {
     /// 服务进程的 argv（解释器之后的部分）。
     public var arguments: [String] { ["-m", "laya_mlx.serve"] }
 
+    /// 这个目标能不能拿去启动（issue #17）。
+    ///
+    /// 绑在 loopback 之外而没有任何访问控制时返回原因：局域网里任何一台机器都
+    /// 能连进来，而这条服务能读走模型目录里的东西。设置里改档位与命令行上的
+    /// `--host` 覆盖都算，两条路都过这里，所以不存在"从命令行绕过去"的口子。
+    public var securityProblem: String? {
+        let loopback = host == "127.0.0.1" || host == "localhost" || host == "::1"
+        guard !loopback else { return nil }
+        guard let apiKey, !apiKey.isEmpty else {
+            return "绑在 \(host) 上却没有访问令牌：同一网络里的任何机器都能连进来"
+        }
+        return nil
+    }
+
     /// 子进程要的环境。**整份重建**，不从父进程继承：开发机上残留的
     /// `PYTHONPATH` / `PYTHONHOME` 会让子进程用错解释器（#5 的验收）。
     ///

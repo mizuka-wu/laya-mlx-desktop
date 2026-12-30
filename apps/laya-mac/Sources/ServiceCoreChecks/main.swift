@@ -709,6 +709,75 @@ final class CheckRunner {
             return size > 200
         }
 
+        check("关掉自动重启之后一次都不重试；开着时按递增退避重试（#12）") {
+            var off = ServiceStateMachine(policy: ServiceSettings(autoRestart: false).policy)
+            off.handle(.processExited(code: 1, now: 0))
+            // 预算为零：第一次崩完就停手，不进退避等待，也不给"已自动重启 3 次"这种假话。
+            guard off.snapshot.gaveUp, off.nextAttemptAt == nil else { return false }
+
+            var open = ServiceStateMachine(policy: ServiceSettings().policy)
+            open.handle(.processExited(code: 1, now: 0))
+            guard !open.snapshot.gaveUp, open.nextAttemptAt == 2 else { return false }
+            open.handle(.tick(now: 3))
+            guard open.snapshot.state == .starting else { return false }
+            open.handle(.processExited(code: 1, now: 4))
+            guard open.nextAttemptAt == 14 else { return false }
+
+            // 预算用完就停手：无限重试的机器会一直把模型往内存里灌。
+            var spent = ServiceStateMachine(policy: ServiceSettings().policy)
+            spent.handle(.processExited(code: 1, now: 0))
+            spent.handle(.tick(now: 3))
+            spent.handle(.processExited(code: 1, now: 4))
+            spent.handle(.tick(now: 15))
+            spent.handle(.processExited(code: 1, now: 16))
+            guard spent.snapshot.restarts == 3, spent.snapshot.gaveUp, spent.nextAttemptAt == nil else {
+                return false
+            }
+            // 预算用完之后再来一次也不该重新给满 3 次机会：那正是"重启 20 次"
+            // 那种把机器钉死在 100% 磁盘占用上的形态。
+            spent.handle(.tick(now: 78))
+            return spent.snapshot.state == .recovering && spent.nextAttemptAt == nil
+        }
+
+        check("设置写下去再读回来还是同一份；缺键的旧文件回默认值") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("设置"))
+            try? files.createDirectory(at: paths.dataDirectory, withIntermediateDirectories: true)
+            var settings = ServiceSettings()
+            settings.port = 8123
+            settings.networkScope = .openToLAN
+            settings.apiKey = "Bearer-ish-value"
+            settings.logLevel = .error
+            guard settings.write(to: paths.settingsFile) else { return false }
+
+            let (again, problem) = ServiceSettings.load(from: paths.settingsFile)
+            guard problem == nil, again == settings else { return false }
+
+            // 只有 port 的旧文件：缺的键回默认值，而不是整份设置一起作废。
+            try? #"{"port": 9000}"#.write(to: paths.settingsFile, atomically: true, encoding: .utf8)
+            let (partial, partialProblem) = ServiceSettings.load(from: paths.settingsFile)
+            guard partialProblem == nil, partial.port == 9000,
+                partial.autoRestart, partial.networkScope == .localOnly else { return false }
+
+            // 坏文件要给出原因：静默回默认值等于把用户改过的端口悄悄改回去。
+            try? "不是 JSON".write(to: paths.settingsFile, atomically: true, encoding: .utf8)
+            let (broken, reason) = ServiceSettings.load(from: paths.settingsFile)
+            return broken == ServiceSettings() && reason != nil
+        }
+
+        check("默认只绑 127.0.0.1；开放局域网必须有凭据（#12 #17）") {
+            // 默认档位是这一条的底线：上游 LAYA_HOST 的默认值是 0.0.0.0。
+            guard ServiceSettings().target().host == "127.0.0.1" else { return false }
+            let open = ServiceSettings(networkScope: .openToLAN)
+            guard open.target().securityProblem != nil, open.target().host == "0.0.0.0" else { return false }
+            let keyed = ServiceSettings(networkScope: .openToLAN, apiKey: "0123456789abcdef")
+            guard keyed.target().securityProblem == nil else { return false }
+            // 命令行上把 --host 改成 0.0.0.0 也算：这一条不能只拦设置里的那条路。
+            var overridden = ServiceTarget(host: "0.0.0.0")
+            guard overridden.securityProblem != nil else { return false }
+            overridden.apiKey = "0123456789abcdef"
+            return overridden.securityProblem == nil
+        }
+
         check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
             guard let service = FakeService() else { return false }
             defer { service.close() }

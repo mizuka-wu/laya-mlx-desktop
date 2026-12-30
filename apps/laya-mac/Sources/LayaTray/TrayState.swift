@@ -62,30 +62,38 @@ final class TrayState: ObservableObject {
     /// 服务"：那台机器上重试不会改变结果，给一个点下去必然失败的按钮没用。
     var lastError: String?
 
+    /// 设置。端口、绑定地址、凭据、重启预算都从这里取，没有第二份配置。
+    let settings: ServiceSettings
+
     private let runtime: ServiceRuntime?
     private let paths: LayaPaths
     private let interval: TimeInterval
     private var pump: Task<Void, Never>?
 
     /// `layout` 为 nil 时这台机器上没有可用的内嵌 Runtime：界面照样开，
-    /// 但起不了服务（也不该去猜一个系统 Python）。
-    init(layout: RuntimeLayout?, target: ServiceTarget, paths: LayaPaths, interval: TimeInterval = 5) {
+    /// 但起不了服务（也不该去猜一个系统 Python）。设置上写着"开放局域网但没填
+    /// 凭据"时同理：那份配置不该拿去启动，与其启动一个连不上的服务，不如不开。
+    init(layout: RuntimeLayout?, settings: ServiceSettings, paths: LayaPaths, interval: TimeInterval = 5) {
+        self.settings = settings
         self.paths = paths
         self.interval = interval
-        guard let layout else {
+        let target = settings.target()
+        guard let layout, target.securityProblem == nil else {
             runtime = nil
             return
         }
-        runtime = ServiceRuntime(configuration: ServiceController.Configuration(
-            paths: paths,
-            interpreter: layout.interpreter,
-            arguments: target.arguments,
-            environment: target.environment(layout: layout, cache: paths.modelCache),
-            host: target.host,
-            port: target.port,
-            expectedModels: target.models,
-            apiKey: target.apiKey
-        ))
+        runtime = ServiceRuntime(
+            configuration: ServiceController.Configuration(
+                paths: paths,
+                interpreter: layout.interpreter,
+                arguments: target.arguments,
+                environment: target.environment(layout: layout, cache: paths.modelCache),
+                host: target.host,
+                port: target.port,
+                apiKey: target.apiKey
+            ),
+            policy: settings.policy
+        )
     }
 
     // MARK: - 查询

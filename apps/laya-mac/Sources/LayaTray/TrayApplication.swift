@@ -19,7 +19,9 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var logsWindow: NSWindow?
     private var logPanel: LogPanel?
     private var state: TrayState?
-    private var target = ServiceTarget()
+    private var settingsWindow: NSWindow?
+    private var settingsModel: SettingsModel?
+    private var paths = LayaPaths()
 
     // MARK: - 启动
 
@@ -33,13 +35,24 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.menu = menu
 
         let layout = Self.resolveRuntime()
-        let state = TrayState(layout: layout.value, target: target, paths: LayaPaths())
+        // 先读设置再定布局：缓存目录这一项可以被设置改掉，反过来定就永远慢一轮。
+        let defaults = LayaPaths()
+        let (settings, settingsProblem) = ServiceSettings.load(from: defaults.settingsFile)
+        let paths = LayaPaths(modelCacheOverride: settings.modelCache.map(Self.directory))
+        self.paths = paths
+        let state = TrayState(layout: layout.value, settings: settings, paths: paths)
         self.state = state
 
-        if layout.value == nil {
-            // 环境不满足也要说清楚，而不是让菜单显示"启动服务"然后失败。
+        // 这一屏要防的是"菜单显示启动服务，点下去必然失败"：跑不了的原因
+        // 要么在机器上（没有内嵌 Runtime），要么在设置里（开放局域网但没凭据）。
+        let blocker = [
+            layout.value == nil ? layout.reason : nil,
+            settingsProblem,
+            settings.target().securityProblem,
+        ].compactMap { $0 }.first
+        if let blocker {
             item.button?.title = "Laya 不支持"
-            state.lastError = layout.reason
+            state.lastError = blocker
         } else {
             item.button?.title = "Laya"
         }
@@ -49,6 +62,12 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await state.refresh()
             state.beginPumping()
         }
+    }
+
+    /// 把设置里写的路径展开成目录。`~` 开头也算：用户手改 settings.json 时
+    /// 写的就是这种写法。
+    private static func directory(_ path: String) -> URL {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     /// 内嵌 Runtime 的位置。
@@ -77,7 +96,7 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         for line in [
             reading.status.summary,
-            "地址  " + reading.address(host: target.host),
+            "地址  " + reading.address(host: state.settings.networkScope.bindHost),
             "模型  " + modelText(reading.status),
         ] {
             menu.addItem(disabled(line))
@@ -105,6 +124,10 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let dashboard = NSMenuItem(title: "打开 Dashboard", action: #selector(showDashboard), keyEquivalent: "d")
         dashboard.target = self
         menu.addItem(dashboard)
+
+        let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
 
         // 日志面板与"在访达里打开目录"是两个动作：前者看，后者翻文件。
         let panel = NSMenuItem(title: "日志面板", action: #selector(showLogs), keyEquivalent: "l")
@@ -150,7 +173,8 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showDashboard() {
         guard let state else { return }
         if window == nil {
-            let host = NSHostingController(rootView: DashboardView(state: state, host: target.host))
+            let host = NSHostingController(
+                rootView: DashboardView(state: state, host: state.settings.networkScope.bindHost))
             let window = NSWindow(contentViewController: host)
             window.title = "Laya Dashboard"
             window.styleMask = [.titled, .closable, .miniaturizable]
@@ -163,10 +187,27 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         window?.makeKeyAndOrderFront(nil)
     }
 
+    @objc private func showSettings() {
+        guard let state else { return }
+        if settingsWindow == nil {
+            let model = SettingsModel(state: state, paths: paths)
+            settingsModel = model
+            let shell = NSHostingController(rootView: SettingsView(model: model))
+            let window = NSWindow(contentViewController: shell)
+            window.title = "Laya 设置"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            settingsWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
     @objc private func showLogs() {
         guard let state else { return }
         if logsWindow == nil {
-            let panel = LogPanel(state: state, paths: LayaPaths(), secrets: secrets())
+            let panel = LogPanel(state: state, paths: paths, secrets: secrets())
             logPanel = panel
             let shell = NSHostingController(rootView: LogPanelView(panel: panel))
             let window = NSWindow(contentViewController: shell)
@@ -183,19 +224,41 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func openLogFolder() {
-        NSWorkspace.shared.open(LayaPaths().logFile.deletingLastPathComponent())
+        NSWorkspace.shared.open(paths.logFile.deletingLastPathComponent())
     }
 
     /// 诊断包里要整段打掉的值：Bearer 凭据与 Hugging Face 的读取令牌（SEC-03）。
     /// 前者是用户在设置里自己填的，后者可能从父进程环境里带进来，两个都没有
     /// 可以匹配的形状，只能把值本身交给脱敏器。
     private func secrets() -> [String] {
-        [target.apiKey, ProcessInfo.processInfo.environment["HF_TOKEN"]].compactMap { $0 }
+        [state?.settings.apiKey, ProcessInfo.processInfo.environment["HF_TOKEN"]].compactMap { $0 }
     }
 
     @objc private func quit() {
-        // 只关管理器：服务是独立子进程，用户关掉 Tray 不该把推理运行时一起带走。
-        state?.stopPumping()
-        NSApp.terminate(nil)
+        guard let state else {
+            NSApp.terminate(nil)
+            return
+        }
+        // #12 的验收：默认退出 Tray 之后服务继续跑，但退出前要把这件事说清楚。
+        // 用户可能只是想把管理器关掉，也可能以为退出就等于把模型卸掉了。
+        let keep = state.settings.keepRunningOnQuit
+        let alert = NSAlert()
+        alert.messageText = "退出 Laya？"
+        alert.informativeText = keep
+            ? "服务会继续运行。想连服务一起关掉，先在设置里关掉\"退出 Laya 后让服务继续运行\"。"
+            : "服务会一起退出：推理运行时会跟着关掉。"
+        alert.addButton(withTitle: "退出")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+
+        Task { @MainActor in
+            if !keep {
+                // 等它停完再退。一起退等于留下一个没人管的子进程：Tray 是它唯一的
+                // 观察者，观察者在，它才算"被管着的服务"。
+                await state.perform(.stop)
+            }
+            state.stopPumping()
+            NSApp.terminate(nil)
+        }
     }
 }

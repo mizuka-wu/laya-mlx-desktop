@@ -31,9 +31,17 @@ public struct LayaPaths: Equatable, Sendable {
     public let logFile: URL
 
     /// 模型缓存根目录，即 `HF_HOME`。下载的文件在它的 `hub` 子目录下。
+    ///
+    /// 可以被设置改掉（#12）：一块 512 GB 的外置盘上放模型是这台机器的常见用法。
     public let modelCache: URL
 
-    public init(dataDirectory: URL = LayaPaths.defaultDataDirectory) {
+    /// 设置文件（#12）。与 PID 记录一样放在数据目录下，删掉这个目录就是干净的卸载。
+    public let settingsFile: URL
+
+    public init(
+        dataDirectory: URL = LayaPaths.defaultDataDirectory,
+        modelCacheOverride: URL? = nil
+    ) {
         self.dataDirectory = dataDirectory
         runFile = dataDirectory
             .appendingPathComponent("run", isDirectory: true)
@@ -41,7 +49,10 @@ public struct LayaPaths: Equatable, Sendable {
         logFile = dataDirectory
             .appendingPathComponent("logs", isDirectory: true)
             .appendingPathComponent("service.log", isDirectory: false)
-        modelCache = dataDirectory.appendingPathComponent("models", isDirectory: true)
+        settingsFile = dataDirectory
+            .appendingPathComponent("settings.json", isDirectory: false)
+        modelCache = modelCacheOverride
+            ?? dataDirectory.appendingPathComponent("models", isDirectory: true)
     }
 
     /// `HF_HOME/hub`：huggingface_hub 真正往里写快照的目录。

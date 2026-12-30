@@ -33,8 +33,13 @@ public actor ServiceRuntime {
 
     private let controller: ServiceController
 
-    public init(configuration: ServiceController.Configuration) {
-        controller = ServiceController(configuration: configuration)
+    /// - Parameter policy: 时间参数与重启预算。整份从 `ServiceSettings` 传进来：
+    ///   用户在设置里关掉自动重启之后，这里必须一个都不重试（#12 的验收）。
+    public init(
+        configuration: ServiceController.Configuration,
+        policy: ServiceStateMachine.Policy = .standard
+    ) {
+        controller = ServiceController(configuration: configuration, policy: policy)
     }
 
     /// 认出一个已经在跑的服务（从磁盘上那条 PID 记录）。Tray 重开时先走这里：
