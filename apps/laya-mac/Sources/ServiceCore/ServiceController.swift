@@ -10,11 +10,14 @@ import Foundation
 /// - **状态以实际进程 + 健康检查为准**。"PID 文件里有个号"与"服务能用"是两件
 ///   事，所以每一轮先看进程在不在，再探 `/health`，两者都过才算 Running。
 ///
-/// 单线程使用：所有方法都在同一个队列上调用（Tray 用主队列，CLI 直接在命令行
-/// 线程上跑）。内部没有锁，也没有跨线程共享的状态。
+/// 单线程使用：所有方法都在同一个隔离域里按顺序调用（Tray 走 `ServiceRuntime`
+/// 这个 actor，CLI 在命令行线程上跑一次就退）。内部没有锁，也没有跨线程状态。
 public final class ServiceController {
 
     public struct Configuration: Equatable, Sendable {
+        /// 用户数据目录里的固定位置（#14）：PID 记录与日志都落在这里。
+        /// 默认 `~/Library/Application Support/Laya`；自检时指到临时目录。
+        public var paths: LayaPaths
         /// 要启动的可执行文件（内嵌 CPython）。
         public var interpreter: URL
         /// 解释器之后的参数，例如 `["-m", "laya_mlx.serve"]`。
@@ -30,19 +33,17 @@ public final class ServiceController {
         public var expectedModels: [String]
         /// 服务的 Bearer 凭据。只用于健康检查，不写进日志。
         public var apiKey: String?
-        /// 子进程 stdout/stderr 落盘的位置。
-        public var logFile: URL?
-
         public init(
+            paths: LayaPaths = LayaPaths(),
             interpreter: URL,
             arguments: [String] = [],
             environment: [String: String] = [:],
             host: String = "127.0.0.1",
             port: UInt16 = 8000,
             expectedModels: [String] = [],
-            apiKey: String? = nil,
-            logFile: URL? = nil
+            apiKey: String? = nil
         ) {
+            self.paths = paths
             self.interpreter = interpreter
             self.arguments = arguments
             self.environment = environment
@@ -50,7 +51,6 @@ public final class ServiceController {
             self.port = port
             self.expectedModels = expectedModels
             self.apiKey = apiKey
-            self.logFile = logFile
         }
     }
 
@@ -60,8 +60,8 @@ public final class ServiceController {
         /// 界面才写得出一行"8000 已经被占用"这样的提示。
         case portOccupied(PortConflict)
         case launchFailed(String)
-        /// 已经有一个我们启动的进程在跑了。
-        case alreadyRunning
+        /// 已经有一个在跑了：这一轮没有启动第二个（SVC-05）。
+        case alreadyRunning(pid: Int32)
     }
 
     private let configuration: Configuration
@@ -96,6 +96,17 @@ public final class ServiceController {
 
     // MARK: - 起停
 
+    /// 认出一个已经在跑的服务（SVC-05）。
+    ///
+    /// 判定看的不是"PID 文件里有没有一个号"，而是那个号上现在跑的是什么：
+    /// PID 号码会被回收，被复用的号码可能指向任何一个程序。
+    @discardableResult
+    public func adopt(now: TimeInterval) -> Bool {
+        guard case let .alive(record) = ServiceDiscovery.discover(at: configuration.paths.runFile)
+        else { return false }
+        return attach(record: record, now: now)
+    }
+
     /// 启动服务。
     ///
     /// 顺序是**先查端口再启动**：端口上已经有东西时直接报错，而不是"试一下发现
@@ -103,9 +114,14 @@ public final class ServiceController {
     @discardableResult
     public func start(now: TimeInterval) -> StartOutcome {
         if let tracked, tracked.isAlive {
-            return .alreadyRunning
+            return .alreadyRunning(pid: tracked.pid)
         }
         tracked = nil
+
+        // 先认记录，再查端口，最后才启动：已经在跑时不再启动第二个。
+        if adopt(now: now), let pid = tracked?.pid {
+            return .alreadyRunning(pid: pid)
+        }
 
         let probeHost = HealthProbe.probeHost(bindHost: configuration.host)
         if let conflict = PortCheck.conflict(at: probeHost, port: configuration.port) {
@@ -116,11 +132,26 @@ public final class ServiceController {
             executable: configuration.interpreter,
             arguments: configuration.arguments,
             environment: configuration.environment,
-            logFile: configuration.logFile
+            logFile: configuration.paths.logFile
         )
         guard case let .success(process) = ServiceLauncher.launch(launch) else {
             return .launchFailed("启动子进程失败：\(configuration.interpreter.path)")
         }
+
+        let record = ServiceDiscovery.Record(
+            pid: process.pid,
+            executable: configuration.interpreter.path,
+            host: configuration.host,
+            port: configuration.port,
+            startedAt: Date()
+        )
+        guard ServiceDiscovery.write(record, to: configuration.paths.runFile) else {
+            // 记不下来的服务等于没人管得着的服务：它会一直占着端口，而下一轮
+            // 启动只会得到"端口被占用"。宁可现在停掉。
+            _ = process.terminate()
+            return .launchFailed("写不进去 \(configuration.paths.runFile.path)：没有记录的服务没人停得掉")
+        }
+
         tracked = process
         machine.handle(.processStarted(pid: process.pid, now: now))
         return .launched(pid: process.pid)
@@ -151,9 +182,9 @@ public final class ServiceController {
     ///   调用方不该立刻认为"可以重新启动了"。
     public func stop(now: TimeInterval) -> Bool {
         machine.handle(.stopRequested(now: now))
+        defer { clear() }
         guard let tracked else { return true }
         let gone = tracked.terminate(timeout: 3)
-        self.tracked = nil
         if gone {
             machine.handle(.processExited(code: nil, now: now))
         }
@@ -189,5 +220,13 @@ public final class ServiceController {
             _ = start(now: now)
         }
         return status
+    }
+
+    // MARK: - 内部
+
+    /// 忘掉这个进程，并删掉磁盘上的 PID 记录。
+    private func clear() {
+        tracked = nil
+        try? FileManager.default.removeItem(at: configuration.paths.runFile)
     }
 }

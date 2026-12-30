@@ -606,6 +606,34 @@ final class CheckRunner {
             return session.discover() == .nothing && !files.fileExists(atPath: paths.runFile.path)
         }
 
+        check("Tray 起的服务会在磁盘上留记录，CLI 那一侧才认得出来") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("跨进程"))
+            let configuration = ServiceController.Configuration(
+                paths: paths,
+                interpreter: URL(fileURLWithPath: "/bin/sleep"),
+                arguments: ["300"],
+                port: 8904
+            )
+            let tray = ServiceController(configuration: configuration)
+            guard case let .launched(pid) = tray.start(now: 0) else { return false }
+            // 没有这条记录，CLI 的 status 与 stop 都无从下手：它是个跑完就退的
+            // 进程，除了这个文件没有别的办法知道服务在哪儿。
+            guard files.fileExists(atPath: paths.runFile.path) else { return false }
+
+            let cli = ServiceSession(target: ServiceTarget(port: 8904), paths: paths)
+            guard case let .alive(record) = cli.discover(), record.pid == pid,
+                record.executable == "/bin/sleep", record.port == 8904
+            else { return false }
+            guard cli.stop() else { return false }
+            guard !files.fileExists(atPath: paths.runFile.path) else { return false }
+
+            // 记录没了之后，同一份配置再启动一次不该还认那个 PID。
+            let again = ServiceController(configuration: configuration)
+            guard case .launched = again.start(now: 1) else { return false }
+            _ = again.stop(now: 2)
+            return true
+        }
+
         check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
             guard let service = FakeService() else { return false }
             defer { service.close() }

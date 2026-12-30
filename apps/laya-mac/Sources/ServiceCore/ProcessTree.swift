@@ -36,6 +36,22 @@ public enum ProcessTree {
         return kill(pid, 0) == 0 || errno == EPERM
     }
 
+    /// 这个进程的常驻内存（字节）。拿不到时返回 nil，**不返回 0**。
+    ///
+    /// 走 `proc_pidinfo(PROC_PIDTASKINFO)`：`task_info` 要 task port（需要特殊
+    /// 权限），而这个调用对同用户的进程已经够了。返回 0 或负数通常意味着
+    /// 进程已经没了，或者不是同一个用户跑的——这两种情况界面都该什么都不显示。
+    public static func memoryBytes(of pid: Int32) -> Int? {
+        guard pid > 0 else { return nil }
+        var info = proc_taskinfo()
+        let size = Int32(MemoryLayout<proc_taskinfo>.size)
+        let read = withUnsafeMutablePointer(to: &info) { pointer in
+            proc_pidinfo(pid, PROC_PIDTASKINFO, 0, pointer, size)
+        }
+        guard read > 0 else { return nil }
+        return Int(exactly: info.pti_resident_size)
+    }
+
     /// 给整个**进程组**发终止信号，等它退干净。
     ///
     /// 服务是 `python -m laya_mlx.serve`，它会 fork 出干活的子进程；只杀父进程

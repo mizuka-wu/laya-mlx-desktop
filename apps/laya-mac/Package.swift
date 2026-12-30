@@ -29,6 +29,12 @@ let package = Package(
             name: "laya-ctl",
             dependencies: ["LayaRuntime", "ServiceCore"]
         ),
+        // 菜单栏客户端（issue #9）：AppKit 的 NSStatusItem 壳 + SwiftUI 面板。
+        // 与 ServiceCore 一样不引 Xcode 工程，`swift build` 就能出二进制。
+        .executableTarget(
+            name: "LayaTray",
+            dependencies: ["LayaRuntime", "ServiceCore"]
+        ),
         // LayaRuntime 的自检；`swift run LayaRuntimeChecks` 失败时非 0 退出。
         .executableTarget(
             name: "LayaRuntimeChecks",
