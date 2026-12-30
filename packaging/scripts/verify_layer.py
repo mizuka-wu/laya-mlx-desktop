@@ -101,6 +101,11 @@ def main() -> int:
             )
 
     # 4) 体积漂移：文件数与字节数都记在 manifest 里，改动会被看见。
+    #
+    #    字节数这一条只当粗筛：签名会给每个 Mach-O 换一次 Code Directory，100 个
+    #    原生文件就是几百 KB 的浮动，跟"少了一个包"不是一个量级，所以容差取 2%
+    #    （325 MB 的依赖层上是 6.5 MB，比这里最小的包还大），而文件数那条才是
+    #    精确判据——一个包总归是许多个文件。
     files = [path for path in site.rglob("*") if path.is_file()]
     recorded_files = data.get("layer_files")
     recorded_bytes = data.get("layer_bytes")
@@ -108,7 +113,7 @@ def main() -> int:
         problems.append(f"依赖层文件数与构建时不符：{recorded_files} -> {len(files)}")
     if recorded_bytes:
         now = sum(path.stat().st_size for path in files)
-        if abs(now - recorded_bytes) > recorded_bytes * 0.001:
+        if abs(now - recorded_bytes) > recorded_bytes * 0.02:
             problems.append(
                 f"依赖层体积与构建时不符：{recorded_bytes} -> {now} 字节"
             )

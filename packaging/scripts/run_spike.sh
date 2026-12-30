@@ -113,7 +113,7 @@ wait "$SERVER" 2>/dev/null || true
 # 构建产物里本来就有 pbs 自带的 .pyc，因此判断依据是运行前后有没有新增。
 PYCACHE_AFTER=$(find "$APP" -type d -name '__pycache__' | wc -l | tr -d ' ')
 if [ "$PYCACHE_BEFORE" != "$PYCACHE_AFTER" ]; then
-  fail "服务运行期间往 .app 内写了 __pycache__（$PYCACHE_BEFORE -> $PYCACHE_AFTER），签名密封范围会被破坏"
+  fail "服务运行期间往 .app 内写了 __pycache__（${PYCACHE_BEFORE} -> ${PYCACHE_AFTER}），签名密封范围会被破坏"
 fi
 
 say "通过：HTTP 与 MCP 均可用，且没有在 .app 内留下写入副作用"

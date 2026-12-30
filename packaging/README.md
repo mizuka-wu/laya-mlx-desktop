@@ -16,10 +16,15 @@ packaging/
 │   ├── check_env.sh          环境检测：架构 / 系统版本 / 包内 Runtime 能否执行
 │   ├── build_runtime.sh      构建两层：解释器层 + 依赖层，并写构建指纹
 │   ├── build_app.sh          把两层装进 .app，并生成服务启动器
-│   ├── build_all.sh          一条命令跑完 5 步（发版与 CI 用 --fresh）
+│   ├── build_all.sh          一条命令跑完 7 步（发版与 CI 用 --fresh / --release）
+│   ├── sign_app.sh           签名：逐个 Mach-O + .app 本身，签完复扫一遍
+│   ├── build_dmg.sh          打成 UDZO 镜像，挂回来在只读挂载里再跑一遍冒烟
+│   ├── notarize.sh           提交 Apple Notarization 并把票据钉回产物
 │   ├── verify_runtime.sh     产物校验：架构 / 最低部署目标 / 签名 / 依赖混入
 │   ├── verify_layer.py       拿构建指纹核对产物：依赖集合、Python ABI、体积
 │   └── run_spike.sh          在 .app 内跑冒烟测试 + HTTP + MCP
+├── entitlements/
+│   └── LayaService.entitlements   给 .app 的 entitlements（关掉 library validation）
 └── spike/
     └── smoke_test.py         包内执行的检查：环境隔离 → Metal → 模型 → 推理
 ```
@@ -31,10 +36,14 @@ brew install uv                                   # 只在第一台机器上需�
 ./packaging/scripts/build_all.sh --fresh --model-root "$PWD/build/models"
 ```
 
-`build_all.sh` 依次跑 Runtime 构建 → .app 组装 → 产物校验 → 包内冒烟 → Swift 自检
-（没有 swift 工具链时跳过最后一步）；各步也能单独跑。不带 `--fresh` 时复用
-`build/runtime`（省几分钟，只适合改 Swift/UI 的开发构建），带 `--fresh` 时整层
-重建 —— **发版与 CI 必须用后者**。
+`build_all.sh` 依次跑七步：Runtime 构建 → .app 组装 → 签名 → 产物校验 → 包内冒烟
+→ Swift 自检 → DMG 与公证（后两步在没有相应工具链或凭据的机器上跳过）；各步也
+能单独跑。不带 `--fresh` 时复用 `build/runtime`（省几分钟，只适合改 Swift/UI 的
+开发构建），带 `--fresh` 时整层重建 —— **发版与 CI 必须用后者**。
+
+`--release` 是发版那条路：强制 `--fresh`，要求 `LAYA_SIGN_IDENTITY` 是真身份
+（ad-hoc 不算，那样签出来的东西不能分发），并打出 DMG、把 `.app` 与 `.dmg` 都
+提交公证。
 
 `LAYA_MACOS_MIN` 默认 27.0，与"只支持最新 macOS 主版本"一致：构建机与目标
 系统同版本时，产物校验里的部署目标检查天然通过，它拦的是在更新的系统上
@@ -84,6 +93,39 @@ lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本�
 旧 Runtime、在别的 macOS 版本上构建。没有指纹比对，"验证过的 Runtime"和
 "发出去的 Runtime"可以悄悄变成两套东西，而冒烟测试只会对前者成立。
 
+## 签名与公证
+
+签名排在产物校验**之前**，冒烟排在**之后**：校验里有一条是「每个 Mach-O 都有
+签名」，签名排在后面就等于每次都验一遍还没签名的状态；而用户拿到的是签过名的
+包，在开发机上跑一遍未签名的产物不算验证过它。
+
+`sign_app.sh` 按**内容**找原生二进制（`file` 认魔数，不认后缀），从深到浅逐个签，
+最后签 `.app` 本身，签完再复扫一遍。两个理由：
+
+- `--deep` 只覆盖 `codesign` 走得到的地方，站点包里的 `.so` 会整批漏掉；
+- 按后缀找也会漏。这个包里唯一没有 `.so` / `.dylib` 后缀的 Mach-O 是
+  `Python/runtime/bin/python3.13`，也就是内嵌解释器本身。
+
+`entitlements/LayaService.entitlements` 只有一项：`disable-library-validation`。
+开着 library validation 时，漏签一个 `.so` 的表现是 dlopen 失败、服务起不来，
+而报错里看不到「是哪个文件」；关掉之后它退化成「能跑但不可复现」，所以签名
+这一步自己会把仍未通过验证的文件列出来。**这一项换来的是可诊断性，不是安全性**，
+别把它当成可以漏签的理由。
+
+`build_dmg.sh` 打完镜像会把它挂回来，在**只读挂载**里再跑一遍冒烟：用户双击
+打开的是镜像里那一份，不是 `build/` 里那一份。
+
+```bash
+# 开发构建（ad-hoc 签名，本机能跑，不能分发）
+./packaging/scripts/build_all.sh --fresh
+
+# 发版
+export LAYA_SIGN_IDENTITY="Developer ID Application: 你的名字 (TEAMID)"
+xcrun notarytool store-credentials laya \
+  --apple-id you@example.com --team-id TEAMID --password <App 专用密码>
+./packaging/scripts/build_all.sh --release
+```
+
 ## 环境检测
 
 `check_env.sh` 是唯一的「这台机器能不能跑这个包」判定，三个地方共用它：
@@ -111,7 +153,7 @@ lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本�
   **不回退到系统 Python**；包内有内嵌 Runtime 时，任何 `LAYA_RUNTIME_DIR` 覆盖
   都排在它后面，否则"用哪个 Python"就取决于这台机器上残留了什么环境变量。
 - `laya-ctl doctor runtime`：把解析结果打出来（`--bundle` 指 .app，`--runtime`
-  指开发机的 Runtime 目录）。`build_all.sh` 的第 5 步会拿它对着真实产物跑一遍。
+  指开发机的 Runtime 目录）。`build_all.sh` 的第 6 步会拿它对着真实产物跑一遍。
 - `ServiceCore`：服务生命周期状态机、四层状态协议（process / service / model /
   model_download）、健康检查、端口占用检测、进程树终止、日志脱敏。
 - `ServiceCoreChecks`、`LayaRuntimeChecks`：自检，`swift run <target>` 跑，

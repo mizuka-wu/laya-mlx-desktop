@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!--
+	  内嵌 CPython 要 dlopen 几百个第三方原生库（.so / .dylib）。开着 library
+	  validation 时，其中任何一个没签上名，表现就是 dlopen 失败、服务起不来，
+	  而报错里看不到"哪个文件"这件事。关掉它，漏签就退化成"能跑但不可复现"，
+	  所以 sign_app.sh 签完会重新扫一遍并把仍未签名的文件列出来。
+	-->
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

@@ -39,7 +39,7 @@ while IFS= read -r file; do
   archs=$(lipo -archs "$file" 2>/dev/null || echo unknown)
   case "$archs" in
     *arm64*) : ;;
-    *) PROBLEMS+=("$file: 非 arm64 切片（$archs）") ;;
+    *) PROBLEMS+=("$file: 非 arm64 切片（${archs}）") ;;
   esac
 
   # minos 低于承诺下限是好事（覆盖更广）；高于下限才意味着产品跑不到承诺的机器上。
