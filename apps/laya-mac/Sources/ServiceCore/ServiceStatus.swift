@@ -69,6 +69,10 @@ public struct ServiceStatus: Codable, Equatable, Sendable {
     public var model: ModelState = .notConfigured
     public var download: DownloadState = .none
 
+    /// 上一次探到的已加载模型。与 `model` 那一层是一对：一个是"看不看得出来"，
+    /// 一个是"具体是哪几个"（issue #10 的模型面板要按名字标出来）。
+    public var loaded: [String] = []
+
     /// 服务实际监听的端口。端口冲突时这里填的是**冲突的那个端口**，
     /// 不是我们换过去的那个（issue #8：不许静默换端口）。
     public var port: UInt16?

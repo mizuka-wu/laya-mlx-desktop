@@ -52,6 +52,10 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
     /// 预加载开关，对应 `LAYA_PRELOAD`。nil = 不设置，用上游默认（开）。
     public var preload: Bool?
 
+    /// 默认模型，对应 `LAYA_MODELS`。模型面板里"设为默认"改的就是这一项：
+    /// 它同时决定 `model_status` 与 `model_download_status` 要按哪一个模型判断。
+    public var defaultModel: String?
+
     public init(
         launchAtLogin: Bool = false,
         keepRunningOnQuit: Bool = true,
@@ -62,7 +66,8 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         networkScope: NetworkScope = .localOnly,
         apiKey: String? = nil,
         logLevel: LogLevel = .info,
-        preload: Bool? = nil
+        preload: Bool? = nil,
+        defaultModel: String? = nil
     ) {
         self.launchAtLogin = launchAtLogin
         self.keepRunningOnQuit = keepRunningOnQuit
@@ -74,6 +79,7 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         self.apiKey = apiKey
         self.logLevel = logLevel
         self.preload = preload
+        self.defaultModel = defaultModel
     }
 
     /// 状态机策略。关掉自动重启时预算归零：一次都不重试，而不是"再试三次"。
@@ -91,7 +97,7 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         ServiceTarget(
             host: networkScope.bindHost,
             port: port,
-            models: models,
+            models: models.isEmpty ? defaultModel.map { [$0] } ?? [] : models,
             preload: preload,
             apiKey: apiKey,
             device: device
@@ -111,6 +117,7 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         case apiKey
         case logLevel
         case preload
+        case defaultModel
     }
 
     public init(from decoder: Decoder) throws {
@@ -125,6 +132,7 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         apiKey = try box.decodeIfPresent(String.self, forKey: .apiKey)
         logLevel = try box.decodeIfPresent(LogLevel.self, forKey: .logLevel) ?? .info
         preload = try box.decodeIfPresent(Bool.self, forKey: .preload)
+        defaultModel = try box.decodeIfPresent(String.self, forKey: .defaultModel)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -139,6 +147,7 @@ public struct ServiceSettings: Equatable, Sendable, Codable {
         try box.encodeIfPresent(apiKey, forKey: .apiKey)
         try box.encode(logLevel, forKey: .logLevel)
         try box.encodeIfPresent(preload, forKey: .preload)
+        try box.encodeIfPresent(defaultModel, forKey: .defaultModel)
     }
 
     /// 读设置。读不出来时返回默认值而不是失败：一个坏掉的设置文件不该让

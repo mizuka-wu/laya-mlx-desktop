@@ -55,6 +55,17 @@ public struct LayaPaths: Equatable, Sendable {
             ?? dataDirectory.appendingPathComponent("models", isDirectory: true)
     }
 
+    /// 把设置里写的路径展开成目录。`~` 开头的写法也算：手改 `settings.json` 的
+    /// 人写的就是这种写法。
+    public static func directory(_ path: String) -> URL {
+        URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
+    }
+
+    /// 按一份设置组布局：缓存目录那一项跟着设置走（#12）。
+    public init(settings: ServiceSettings) {
+        self.init(modelCacheOverride: settings.modelCache.map(Self.directory))
+    }
+
     /// `HF_HOME/hub`：huggingface_hub 真正往里写快照的目录。
     public var hubCache: URL {
         modelCache.appendingPathComponent("hub", isDirectory: true)

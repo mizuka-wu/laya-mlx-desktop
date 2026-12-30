@@ -123,6 +123,7 @@ public struct ServiceStateMachine {
         }
         status.service = snapshot.service
         status.model = snapshot.model
+        status.loaded = snapshot.lastLoaded
         status.port = port
         status.pid = snapshot.pid
         status.detail = detail ?? snapshot.lastError

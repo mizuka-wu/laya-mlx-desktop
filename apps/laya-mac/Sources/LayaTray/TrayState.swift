@@ -63,26 +63,49 @@ final class TrayState: ObservableObject {
     var lastError: String?
 
     /// 设置。端口、绑定地址、凭据、重启预算都从这里取，没有第二份配置。
-    let settings: ServiceSettings
+    /// 改完之后要 `reload(settings:)` 才会被下一次启动用上。
+    private(set) var settings: ServiceSettings
 
-    private let runtime: ServiceRuntime?
-    private let paths: LayaPaths
+    /// 这份设置对应的目录布局。缓存目录那一项可以被设置改掉（#12），所以它跟着
+    /// 设置一起换，不是开局算一次就定死。
+    private(set) var paths: LayaPaths
+
     private let interval: TimeInterval
     private var pump: Task<Void, Never>?
+
+    private let layout: RuntimeLayout?
+    private var runtime: ServiceRuntime?
 
     /// `layout` 为 nil 时这台机器上没有可用的内嵌 Runtime：界面照样开，
     /// 但起不了服务（也不该去猜一个系统 Python）。设置上写着"开放局域网但没填
     /// 凭据"时同理：那份配置不该拿去启动，与其启动一个连不上的服务，不如不开。
     init(layout: RuntimeLayout?, settings: ServiceSettings, paths: LayaPaths, interval: TimeInterval = 5) {
+        self.layout = layout
         self.settings = settings
         self.paths = paths
         self.interval = interval
+        runtime = Self.makeRuntime(layout: layout, settings: settings, paths: paths)
+    }
+
+    /// 换一份设置，并按它重建运行时。
+    ///
+    /// 正在跑的服务不动：那是上一次启动的产物。但下一次启动、以及下一次自动
+    /// 重启用的是新的端口、绑定地址与重启预算。不改就会留下"设置里改了端口而
+    /// 探测还打在旧端口上"那种对不上的状态。
+    func reload(settings: ServiceSettings) {
+        self.settings = settings
+        paths = LayaPaths(settings: settings)
+        runtime = Self.makeRuntime(layout: layout, settings: settings, paths: paths)
+    }
+
+    /// 按一份设置造出运行时。nil = 这份设置在这台机器上跑不起来。
+    private static func makeRuntime(
+        layout: RuntimeLayout?, settings: ServiceSettings, paths: LayaPaths
+    ) -> ServiceRuntime? {
+        guard let layout else { return nil }
         let target = settings.target()
-        guard let layout, target.securityProblem == nil else {
-            runtime = nil
-            return
-        }
-        runtime = ServiceRuntime(
+        guard target.securityProblem == nil else { return nil }
+        return ServiceRuntime(
             configuration: ServiceController.Configuration(
                 paths: paths,
                 interpreter: layout.interpreter,
@@ -90,6 +113,7 @@ final class TrayState: ObservableObject {
                 environment: target.environment(layout: layout, cache: paths.modelCache),
                 host: target.host,
                 port: target.port,
+                expectedModels: target.models,
                 apiKey: target.apiKey
             ),
             policy: settings.policy

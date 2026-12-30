@@ -845,6 +845,60 @@ final class CheckRunner {
             return !files.fileExists(atPath: cache.directory(for: "partial/model").path)
         }
 
+        check("下载进度算得出百分比；算不出来的那一种会明说（#10 #13）") {
+            let hub = scratch.appendingPathComponent("进度/hub", isDirectory: true)
+            let cache = ModelCache(root: hub)
+            try? files.createDirectory(at: hub, withIntermediateDirectories: true)
+
+            let manifest = #"{"metadata":{"total_size":200}}"#
+
+            /// 快照里放的是别名，真数据在 blobs 里。`links` 里第三项是"已经链接进
+            /// 快照"的那些，`downloading` 是还在 `.incomplete` 里续写的那些。
+            func seed(
+                _ id: String,
+                manifest: String?,
+                links: [(name: String, blob: String, bytes: Int)],
+                downloading: [String: Int] = [:]
+            ) {
+                let directory = cache.directory(for: id)
+                let blobs = directory.appendingPathComponent("blobs", isDirectory: true)
+                let snapshot = directory.appendingPathComponent("snapshots/main", isDirectory: true)
+                for url in [blobs, snapshot] {
+                    try? files.createDirectory(at: url, withIntermediateDirectories: true)
+                }
+                if let manifest {
+                    try? manifest.write(to: snapshot.appendingPathComponent("model.safetensors.index.json"),
+                                        atomically: true, encoding: .utf8)
+                }
+                for link in links {
+                    let target = blobs.appendingPathComponent(link.blob)
+                    try? String(repeating: "x", count: link.bytes).write(to: target, atomically: true, encoding: .utf8)
+                    try? files.createSymbolicLink(
+                        atPath: snapshot.appendingPathComponent(link.name).path, withDestinationPath: target.path)
+                }
+                for (blob, bytes) in downloading {
+                    try? String(repeating: "x", count: bytes)
+                        .write(to: blobs.appendingPathComponent("\(blob).incomplete"), atomically: true, encoding: .utf8)
+                }
+            }
+
+            // 一半已经下完并链接好了，另一半还在 `.incomplete` 里续写：那 50 字节
+            // 也是下下来的，不算进去就会把一条 75% 的进度条画成 50%。
+            seed("half/model",
+                 manifest: manifest,
+                 links: [("part-0.safetensors", "sha-a", 100)],
+                 downloading: ["sha-b": 50])
+            // 单文件模型没有清单：没有"总共多大"这个事实，宁可不报。
+            seed("single/model", manifest: nil, links: [("model.safetensors", "sha-c", 4096)])
+
+            guard let down = cache.progress(of: "half/model"), abs(down - 0.75) < 0.001 else { return false }
+            guard cache.progress(of: "single/model") == nil, cache.progress(of: "absent/model") == nil else {
+                return false
+            }
+            // 大小也只数 blobs/：同一个 4 KB 的权重在界面上不该显示成 8 KB。
+            return cache.entries().allSatisfy { $0.bytes == 150 || $0.bytes == 4096 }
+        }
+
         check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
             guard let service = FakeService() else { return false }
             defer { service.close() }

@@ -98,6 +98,9 @@ final class SettingsModel: ObservableObject {
             notice = "没有保存：写不进去 \(paths.settingsFile.path)"
             return
         }
+        // 换掉运行时：不然下一次自动重启还是按旧的端口与旧的凭据去探，
+        // 用户看到的就是一条他刚改掉、但没人照着的配置。
+        state.reload(settings: draft)
         notice = restartNeeded ? "已保存。这些改动要重启服务才生效" : "已保存"
     }
 }

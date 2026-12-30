@@ -18,6 +18,8 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var window: NSWindow?
     private var logsWindow: NSWindow?
     private var logPanel: LogPanel?
+    private var modelsWindow: NSWindow?
+    private var modelsModel: ModelsModel?
     private var state: TrayState?
     private var settingsWindow: NSWindow?
     private var settingsModel: SettingsModel?
@@ -38,7 +40,7 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // 先读设置再定布局：缓存目录这一项可以被设置改掉，反过来定就永远慢一轮。
         let defaults = LayaPaths()
         let (settings, settingsProblem) = ServiceSettings.load(from: defaults.settingsFile)
-        let paths = LayaPaths(modelCacheOverride: settings.modelCache.map(Self.directory))
+        let paths = LayaPaths(settings: settings)
         self.paths = paths
         let state = TrayState(layout: layout.value, settings: settings, paths: paths)
         self.state = state
@@ -62,12 +64,6 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await state.refresh()
             state.beginPumping()
         }
-    }
-
-    /// 把设置里写的路径展开成目录。`~` 开头也算：用户手改 settings.json 时
-    /// 写的就是这种写法。
-    private static func directory(_ path: String) -> URL {
-        URL(fileURLWithPath: (path as NSString).expandingTildeInPath, isDirectory: true)
     }
 
     /// 内嵌 Runtime 的位置。
@@ -128,6 +124,10 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settings = NSMenuItem(title: "设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
+
+        let models = NSMenuItem(title: "模型…", action: #selector(showModels), keyEquivalent: "m")
+        models.target = self
+        menu.addItem(models)
 
         // 日志面板与"在访达里打开目录"是两个动作：前者看，后者翻文件。
         let panel = NSMenuItem(title: "日志面板", action: #selector(showLogs), keyEquivalent: "l")
@@ -202,6 +202,24 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func showModels() {
+        guard let state else { return }
+        if modelsWindow == nil {
+            let model = ModelsModel(state: state)
+            modelsModel = model
+            let shell = NSHostingController(rootView: ModelsView(model: model))
+            let window = NSWindow(contentViewController: shell)
+            window.title = "Laya 模型"
+            window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 560, height: 420))
+            window.center()
+            modelsWindow = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        modelsWindow?.makeKeyAndOrderFront(nil)
     }
 
     @objc private func showLogs() {

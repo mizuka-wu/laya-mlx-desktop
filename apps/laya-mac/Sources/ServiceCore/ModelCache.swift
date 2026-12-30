@@ -61,7 +61,7 @@ public struct ModelCache: Sendable {
         guard let names = try? fileManager.contentsOfDirectory(atPath: root.path) else { return [] }
         return names.filter { $0.hasPrefix("models--") }.sorted().compactMap { name in
             let directory = root.appendingPathComponent(name, isDirectory: true)
-            guard let bytes = Self.bytes(of: directory, fileManager: fileManager) else { return nil }
+            let bytes = Self.cachedBytes(in: directory, fileManager: fileManager)
             return Entry(
                 id: Self.identifier(in: name),
                 directory: directory,
@@ -98,6 +98,23 @@ public struct ModelCache: Sendable {
         let actual = Self.weightBytes(in: snapshot, fileManager: fileManager)
         guard actual < expected else { return .ready }
         return .truncated(expected: expected, actual: actual)
+    }
+
+    /// 下载进度，0...1。看不出来时为 nil。
+    ///
+    /// 下载进度，0...1。看不出来时为 nil。
+    ///
+    /// 只有分片模型才有 `model.safetensors.index.json`，里面写着 `total_size`；
+    /// 没有这份清单就没有"总共多大"这个事实，于是只能报"在下"而报不出百分比。
+    /// 分子数的是 `blobs/` 里的一切，包括还没被链接进快照的 `.incomplete`——那些
+    /// 字节已经下下来了，不算进去就会把一条 75% 的进度条画成 50%。
+    public func progress(of id: String, fileManager: FileManager = .default) -> Double? {
+        let directory = directory(for: id)
+        guard let snapshot = Self.newestSnapshot(in: directory, fileManager: fileManager),
+            let expected = Self.declaredSize(in: snapshot, fileManager: fileManager), expected > 0
+        else { return nil }
+        let done = Self.cachedBytes(in: directory, fileManager: fileManager)
+        return min(1, Double(done) / Double(expected))
     }
 
     /// 删掉一个模型的缓存，包括 `.incomplete`。
@@ -244,8 +261,9 @@ public struct ModelCache: Sendable {
     /// 这一份缓存占了多少字节。
     ///
     /// 只数 `blobs/`：`snapshots/` 下面全是符号链接，两边都数会把同一个权重算两遍，
-    /// 于是 12 GB 的模型在界面上显示成 24 GB。
-    static func bytes(of directory: URL, fileManager: FileManager) -> Int? {
+    /// 于是 12 GB 的模型在界面上显示成 24 GB。进度条也用这一个数：分子分母必须
+    /// 用同一把尺，否则一条 75% 的进度条说的是假话。
+    static func cachedBytes(in directory: URL, fileManager: FileManager) -> Int {
         let blobs = directory.appendingPathComponent("blobs", isDirectory: true)
         guard let names = try? fileManager.contentsOfDirectory(atPath: blobs.path) else { return 0 }
         return names.reduce(0) { total, name in
