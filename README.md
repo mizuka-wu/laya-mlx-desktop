@@ -92,6 +92,10 @@ Metal 初始化、本地 checkpoint（807 MB fp16）加载与真实推理，HTTP
 [docs/baseline.md](docs/baseline.md)、[docs/platform-matrix.md](docs/platform-matrix.md)，
 复现步骤见 [packaging/README.md](packaging/README.md)。
 
+测试分层、必测环境矩阵与性能门槛见 [docs/testing.md](docs/testing.md)：
+`packaging/scripts/perf.sh` 跑其中能在开发机上自动跑的那几条，跑不满的（干净机器
+安装、8 小时运行、Intel 与低版本 macOS）在那一份里逐条标了"没测"。
+
 范围已收窄为**只支持最新的 macOS 主版本（macOS 27）+ Apple Silicon**：构建机与
 目标系统同版本，不再为 macOS 14 / 15 / 26 出包。R1 因此从发布阻塞项降级为
 构建机环境要求（在 macOS 28 beta 上出包会被 `verify_runtime.sh` 拦下）。

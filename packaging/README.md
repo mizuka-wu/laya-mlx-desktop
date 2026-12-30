@@ -22,7 +22,8 @@ packaging/
 │   ├── notarize.sh           提交 Apple Notarization 并把票据钉回产物
 │   ├── verify_runtime.sh     产物校验：架构 / 最低部署目标 / 签名 / 依赖混入
 │   ├── verify_layer.py       拿构建指纹核对产物：依赖集合、Python ABI、体积
-│   └── run_spike.sh          在 .app 内跑冒烟测试 + HTTP + MCP
+│   ├── run_spike.sh          在 .app 内跑冒烟测试 + HTTP + MCP
+│   └── perf.sh               性能与稳定性门槛：冷启动 / 健康延迟 / 重启 / 长跑
 ├── entitlements/
 │   └── LayaService.entitlements   给 .app 的 entitlements（关掉 library validation）
 └── spike/
@@ -114,6 +115,22 @@ lockfile 一致、核对原生模块的 ABI 标记与依赖层的 Python 版本�
 
 `build_dmg.sh` 打完镜像会把它挂回来，在**只读挂载**里再跑一遍冒烟：用户双击
 打开的是镜像里那一份，不是 `build/` 里那一份。
+
+## 性能与稳定性门槛
+
+`perf.sh` 跑 §10.6 那几条门槛（冷启动、健康检查延迟、100 次推理、20 次重启、
+可选的长时间运行），并把设备型号、macOS 版本、Python/MLX 版本、模型与测量边界
+写进 `build/perf-<时间戳>.md`。它不在 `build_all.sh` 的默认链路里：一轮要几分钟，
+而且要有模型才能跑，所以放在发版与夜间构建那一档。分层与环境矩阵见
+[../docs/testing.md](../docs/testing.md)。
+
+```bash
+./packaging/scripts/perf.sh --quick --model-root "$PWD/build/models"   # 先确认脚本自己没写错
+./packaging/scripts/perf.sh --model-root "$PWD/build/models"            # 门槛全量
+./packaging/scripts/perf.sh --model-root "$PWD/build/models" --soak 28800
+```
+
+没有 `--model-root` 时只跑服务侧的三段，报告里那一条会写"没测"而不是"通过"。
 
 ```bash
 # 开发构建（ad-hoc 签名，本机能跑，不能分发）
