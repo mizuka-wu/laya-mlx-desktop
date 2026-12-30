@@ -71,10 +71,16 @@ public enum HealthOutcome: Equatable, Sendable {
 final class TCPStream {
     private let descriptor: Int32
     private let timeout: TimeInterval
+    /// 请求头里的 `Host:`。HTTP/1.1 里没有它就不算一个合法请求：
+    /// uvicorn 背后的 h11 直接回 `400 Invalid HTTP request received`，
+    /// 于是健康检查会把一个完全正常的服务读成"无响应"，
+    /// 而自动重启会去重启一个根本没坏的服务。
+    private let authority: String
 
-    private init(descriptor: Int32, timeout: TimeInterval) {
+    private init(descriptor: Int32, timeout: TimeInterval, authority: String) {
         self.descriptor = descriptor
         self.timeout = timeout
+        self.authority = authority
     }
 
     /// 连上 host:port。连不上返回 nil：调用方只需要知道"这里没有服务"。
@@ -100,14 +106,15 @@ final class TCPStream {
             Darwin.close(descriptor)
             return nil
         }
-        return TCPStream(descriptor: descriptor, timeout: timeout)
+        return TCPStream(descriptor: descriptor, timeout: timeout, authority: "\(host):\(port)")
     }
 
     /// 发一个 GET 并读完响应。返回 nil = 中途断了或读超时。
     func get(path: String, bearer: String?) -> (status: Int, body: String)? {
         applyReadTimeout()
 
-        var request = "GET \(path) HTTP/1.1\r\nAccept: application/json\r\nConnection: close\r\n"
+        var request = "GET \(path) HTTP/1.1\r\nHost: \(authority)\r\n"
+            + "Accept: application/json\r\nConnection: close\r\n"
         if let bearer, !bearer.isEmpty {
             request += "Authorization: Bearer \(bearer)\r\n"
         }

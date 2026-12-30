@@ -80,8 +80,13 @@ public struct ServiceStatus: Codable, Equatable, Sendable {
     public init() {}
 
     /// 服务可用且模型就绪。UI 的"就绪"徽章与 CLI 的 `status` 都问这个。
+    ///
+    /// `notConfigured` 也算就绪：没配模型时根本没有"模型就绪"可等，服务能答话
+    /// 就是就绪。把它算作未就绪会让一个空载的服务永远停在"启动中"，
+    /// 并把自动重启的预算耗在一个没坏的服务上。
     public var isReady: Bool {
-        process == .running && (service == .reachable || service == .busy) && model == .loaded
+        guard process == .running, service == .reachable || service == .busy else { return false }
+        return model == .loaded || model == .notConfigured
     }
 
     /// 是否处于"还在起来"的中间态：UI 不该在这时候显示"启动失败"。

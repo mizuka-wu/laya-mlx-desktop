@@ -111,6 +111,8 @@ public struct ServiceLaunch: Sendable {
 public enum ServiceLaunchError: Error, Equatable, Sendable {
     case executableMissing(String)
     case spawnFailed(Int32)
+    /// 日志目录建不出来。这时子进程根本没起来，与"起来了但答不上话"要分开判。
+    case logUnreachable(String)
 }
 
 /// 用 `posix_spawn` 启动服务，并让它自成一个新的进程组。
@@ -125,8 +127,28 @@ public enum ServiceLauncher {
         var fileActions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
-        if launch.logFile != nil {
+
+        // 日志重定向。addopen 只在子进程里做 open，所以目录得先在这儿建出来：
+        // 首次启动时 `Application Support/Laya/logs` 还不存在，目录不在就等于
+        // 两个 addopen 都失败，posix_spawn 会连带着一起失败（连进程都不起）。
+        // O_APPEND 让 stdout 与 stderr 各自追加写，不会互相覆盖。
+        if let logFile = launch.logFile {
+            let directory = logFile.deletingLastPathComponent()
+            if !FileManager.default.fileExists(atPath: directory.path) {
+                do {
+                    try FileManager.default.createDirectory(
+                        at: directory, withIntermediateDirectories: true
+                    )
+                } catch {
+                    return .failure(.logUnreachable(directory.path))
+                }
+            }
             posix_spawn_file_actions_init(&fileActions)
+            logFile.path.withCString { path in
+                let flags = O_WRONLY | O_CREAT | O_APPEND
+                _ = posix_spawn_file_actions_addopen(&fileActions, 1, path, flags, 0o644)
+                _ = posix_spawn_file_actions_addopen(&fileActions, 2, path, flags, 0o644)
+            }
         }
         // 新的进程组：pgid == 子进程 pid，于是 killpg 能一次打掉整棵树。
         posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))

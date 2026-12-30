@@ -68,6 +68,92 @@ final class FakeListener {
     }
 }
 
+/// 一个会答 /health 的假服务：真的监听套接字加一条后台队列。
+/// 用来测"探到 200 之后运行时怎么走"，不测推理本身。
+final class FakeService {
+    private var descriptor: Int32 = -1
+    let port: UInt16
+    private let queue = DispatchQueue(label: "laya.checks.fake-service")
+
+    /// 与上游 /health 同形：status / loaded / device / device_is_preference。
+    static let payload =
+        #"{"status":"ok","loaded":["laya"],"device":"metal","device_is_preference":false}"#
+
+    /// 缺 `Host:` 头时按 uvicorn 的样子回 400。
+    ///
+    /// 这不是为了逼真：HTTP/1.1 里没有 Host 不算一个合法请求，真的 uvicorn
+    /// 就是这么答的（第一次跑真机时探针就是这样被读成"服务无响应"的）。
+    /// 让替身也这么做，探针哪天不把 Host 带上，下面的检查就会红。
+    static let rejected = "Invalid HTTP request received."
+
+    init?(port requested: UInt16 = 0) {
+        let descriptor = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard descriptor >= 0 else { return nil }
+
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        guard inet_pton(AF_INET, "127.0.0.1", &address.sin_addr) == 1 else {
+            Darwin.close(descriptor)
+            return nil
+        }
+        address.sin_port = requested.bigEndian
+
+        let bound = withUnsafePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(descriptor, 16) == 0 else {
+            Darwin.close(descriptor)
+            return nil
+        }
+
+        var assigned = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let named = withUnsafeMutablePointer(to: &assigned) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                getsockname(descriptor, $0, &length)
+            }
+        }
+        guard named == 0 else {
+            Darwin.close(descriptor)
+            return nil
+        }
+
+        self.descriptor = descriptor
+        port = UInt16(bigEndian: assigned.sin_port)
+
+        queue.async {
+            while true {
+                let client = accept(descriptor, nil, nil)
+                if client < 0 { break }
+                // 每条连接都单独关：健康检查发的是 Connection: close，
+                // 服务端不关的话探测要一直等到读超时才拿得到响应。
+                var incoming = [UInt8](repeating: 0, count: 2048)
+                let read = Darwin.recv(client, &incoming, incoming.count, 0)
+                let request = read > 0 ? String(decoding: incoming[0..<read], as: UTF8.self) : ""
+                let accepted = request.contains("\r\nHost: ")
+                let body = accepted ? Self.payload : Self.rejected
+                let head = accepted
+                    ? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    : "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\n"
+                let response = Data((head + "Content-Length: \(body.utf8.count)\r\n"
+                    + "Connection: close\r\n\r\n" + body).utf8)
+                response.withUnsafeBytes { buffer in
+                    _ = Darwin.send(client, buffer.baseAddress!, buffer.count, 0)
+                }
+                Darwin.close(client)
+            }
+        }
+    }
+
+    func close() {
+        if descriptor >= 0 { Darwin.close(descriptor) }
+        descriptor = -1
+    }
+}
+
 /// 跑完所有检查，失败时非 0 退出。
 final class CheckRunner {
     private let files = FileManager.default
@@ -332,6 +418,224 @@ final class CheckRunner {
             let redactor = LogRedactor()
             let line = "2026-12-30 10:00:00 健康检查超时，端口 8000 上无人监听"
             return redactor.redact(line) == line
+        }
+
+        // ---- 服务运行时（issue #6 的起停、恢复、重新发现）----
+
+        check("端口上已有 Laya 服务时不重复启动（SVC-05）") {
+            guard let service = FakeService() else { return false }
+            defer { service.close() }
+            let controller = ServiceController(configuration: ServiceController.Configuration(
+                interpreter: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "sleep 300"],
+                port: service.port,
+                expectedModels: ["laya"]
+            ))
+            switch controller.start(now: 0) {
+            case let .portOccupied(conflict):
+                guard case let .answeredHealth(port, loaded) = conflict else { return false }
+                return port == service.port && loaded == ["laya"] && !controller.isRunning
+            default:
+                return false
+            }
+        }
+
+        check("认出已有服务，探到 /health 之后才算 Running") {
+            guard let service = FakeService() else { return false }
+            defer { service.close() }
+            let controller = ServiceController(configuration: ServiceController.Configuration(
+                interpreter: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "sleep 300"],
+                port: service.port,
+                expectedModels: ["laya"]
+            ))
+            guard case let .success(child) = ServiceLauncher.launch(
+                ServiceLaunch(executable: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", "sleep 300"])
+            ) else { return false }
+
+            let record = ServiceDiscovery.Record(
+                pid: child.pid,
+                executable: "/bin/sh",
+                host: "127.0.0.1",
+                port: service.port,
+                startedAt: Date()
+            )
+            guard controller.attach(record: record, now: 1) else { return false }
+            let status = controller.check(now: 2)
+            _ = controller.stop(now: 3)
+            return status.process == .running && status.model == .loaded && status.isReady
+        }
+
+        check("服务崩了能认出来，并按退避自动重启（SVC-07）") {
+            guard let listener = FakeListener.open() else { return false }
+            let port = listener.port
+            listener.close()
+            let controller = ServiceController(configuration: ServiceController.Configuration(
+                interpreter: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "sleep 300"],
+                port: port
+            ))
+            guard case let .launched(pid) = controller.start(now: 0) else { return false }
+            Thread.sleep(forTimeInterval: 0.4)
+            kill(pid, SIGKILL)
+            Thread.sleep(forTimeInterval: 0.4)
+
+            // 进程已经不在了：这一轮必须判为故障，不能报"还在跑"。
+            let crashed = controller.check(now: 100)
+            // 退避（2s）到点之后应当自己重来一次。
+            let revived = controller.check(now: 200)
+            let restarted = controller.isRunning
+            _ = controller.stop(now: 201)
+            return crashed.process == .failed && !crashed.isReady
+                && revived.process == .starting && restarted
+        }
+
+        check("停服时子进程树一起退出，状态回到未运行（SVC-02）") {
+            guard let listener = FakeListener.open() else { return false }
+            let port = listener.port
+            listener.close()
+            let controller = ServiceController(configuration: ServiceController.Configuration(
+                interpreter: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "sleep 300 & sleep 600; wait"],
+                port: port
+            ))
+            guard case .launched = controller.start(now: 0) else { return false }
+            Thread.sleep(forTimeInterval: 0.4)
+            let stopped = controller.stop(now: 1)
+            let status = controller.check(now: 2)
+            return stopped && status.process == .absent && !controller.isRunning
+        }
+
+        check("PID 对不上可执行文件时不把它当成服务") {
+            // 起一个真的 sleep 占住这个 PID：路径对得上才算"我们的服务"。
+            guard case let .success(sleeper) = ServiceLauncher.launch(
+                ServiceLaunch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"])
+            ) else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+
+            let file = scratch.appendingPathComponent("record.json")
+            guard case .nothing = ServiceDiscovery.discover(at: file) else { return false }
+
+            let record = ServiceDiscovery.Record(
+                pid: sleeper.pid,
+                executable: "/bin/sleep",
+                host: "127.0.0.1",
+                port: 8000,
+                startedAt: Date()
+            )
+            // 可执行文件对不上：这个 PID 可能已经被别的程序拿去用了。
+            var wrong = record
+            wrong.executable = "/bin/cat"
+            guard ServiceDiscovery.write(wrong, to: file) else { return false }
+            guard case .stale = ServiceDiscovery.discover(at: file) else { return false }
+
+            guard ServiceDiscovery.write(record, to: file) else { return false }
+            guard case .alive = ServiceDiscovery.discover(at: file) else { return false }
+
+            // 进程退出之后同一个 PID 不能再算服务（PID 会被回收）。
+            _ = sleeper.terminate(timeout: 2)
+            Thread.sleep(forTimeInterval: 0.3)
+            guard case .stale = ServiceDiscovery.discover(at: file) else { return false }
+            return true
+        }
+
+        // ---- 会话（issue #15：CLI 与 Tray 共用的那一层）----
+
+        check("子进程的 stdout 与 stderr 落进日志文件") {
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("日志"))
+            let launch = ServiceLaunch(
+                executable: URL(fileURLWithPath: "/bin/sh"),
+                arguments: ["-c", "echo 标准输出; echo 标准错误 >&2"],
+                logFile: paths.logFile
+            )
+            guard case let .success(child) = ServiceLauncher.launch(launch) else { return false }
+            var waited = 0.0
+            while child.isAlive, waited < 5 {
+                Thread.sleep(forTimeInterval: 0.05)
+                waited += 0.05
+            }
+            guard let text = try? String(contentsOf: paths.logFile, encoding: .utf8) else {
+                return false
+            }
+            return text.contains("标准输出") && text.contains("标准错误")
+        }
+
+        check("会话认得出已经在跑的服务，不再启动第二个（SVC-05）") {
+            guard case let .success(sleeper) = ServiceLauncher.launch(
+                ServiceLaunch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"])
+            ) else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("会话"))
+            let session = ServiceSession(target: ServiceTarget(port: 8902), paths: paths)
+            guard ServiceDiscovery.write(
+                ServiceDiscovery.Record(
+                    pid: sleeper.pid,
+                    executable: "/bin/sleep",
+                    host: "127.0.0.1",
+                    port: 8902,
+                    startedAt: Date()
+                ),
+                to: paths.runFile
+            ) else { return false }
+
+            guard case .adopted(let pid) = session.start() else { return false }
+            let stopped = session.stop()
+            return pid == sleeper.pid && stopped
+        }
+
+        check("停服之后清掉记录，不让下一次查询认一个来路不明的 PID") {
+            guard case let .success(sleeper) = ServiceLauncher.launch(
+                ServiceLaunch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"])
+            ) else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("停服"))
+            let session = ServiceSession(target: ServiceTarget(port: 8903), paths: paths)
+            guard ServiceDiscovery.write(
+                ServiceDiscovery.Record(
+                    pid: sleeper.pid,
+                    executable: "/bin/sleep",
+                    host: "127.0.0.1",
+                    port: 8903,
+                    startedAt: Date()
+                ),
+                to: paths.runFile
+            ) else { return false }
+            guard session.stop() else { return false }
+            return session.discover() == .nothing && !files.fileExists(atPath: paths.runFile.path)
+        }
+
+        check("服务答话但没配模型：仍算就绪，wait 也不会干等到超时") {
+            guard let service = FakeService() else { return false }
+            defer { service.close() }
+            guard case let .success(sleeper) = ServiceLauncher.launch(
+                ServiceLaunch(executable: URL(fileURLWithPath: "/bin/sleep"), arguments: ["300"])
+            ) else { return false }
+            Thread.sleep(forTimeInterval: 0.2)
+
+            let paths = LayaPaths(dataDirectory: scratch.appendingPathComponent("就绪"))
+            let session = ServiceSession(target: ServiceTarget(port: service.port), paths: paths)
+            guard ServiceDiscovery.write(
+                ServiceDiscovery.Record(
+                    pid: sleeper.pid,
+                    executable: "/bin/sleep",
+                    host: "127.0.0.1",
+                    port: service.port,
+                    startedAt: Date()
+                ),
+                to: paths.runFile
+            ) else { return false }
+
+            let status = session.inspect()
+            let waited = session.wait(timeout: 3, interval: 0.2)
+            _ = session.stop()
+            // 少了 Host 头，假服务会像 uvicorn 一样回 400，这里就什么都读不到。
+            guard status.isReady, status.service == .reachable, status.model == .notConfigured else {
+                return false
+            }
+            guard case .ready = waited else { return false }
+            return true
         }
 
         try? files.removeItem(at: scratch)

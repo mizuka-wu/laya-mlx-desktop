@@ -1,0 +1,52 @@
+import Foundation
+
+/// 用户数据目录里的固定位置（issue #14）。
+///
+/// 为什么单独放一个类型：PID 记录、日志、模型缓存这三样东西 CLI 与 Tray 都
+/// 要找，路径写两遍就会漂移（一边写 `Application Support`，一边写 `Caches`）。
+///
+/// 为什么不用 `~/Library/Caches`：模型缓存要跨重启保留，而磁盘清理工具会把
+/// `Caches` 当成可丢弃的；删掉 `Application Support/Laya` 才是干净的卸载。
+///
+/// 这是一个**布局**，不是全局单例：产品代码用 `LayaPaths()`，自检与测试用
+/// `LayaPaths(dataDirectory:)` 指到临时目录，不去碰真的用户目录。
+public struct LayaPaths: Equatable, Sendable {
+
+    /// 产品默认位置。
+    public static var defaultDataDirectory: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support", isDirectory: true)
+            .appendingPathComponent("Laya", isDirectory: true)
+    }
+
+    public let dataDirectory: URL
+
+    /// 服务身份记录：PID、可执行文件、端口、启动时间。
+    ///
+    /// 放磁盘上而不是放内存里，是因为 CLI 是一次性进程：`start` 退出之后
+    /// 服务还得继续跑，下一次 `status` 与 `stop` 要能重新认出同一个服务。
+    public let runFile: URL
+
+    /// 服务进程的 stdout 与 stderr。
+    public let logFile: URL
+
+    /// 模型缓存根目录，即 `HF_HOME`。下载的文件在它的 `hub` 子目录下。
+    public let modelCache: URL
+
+    public init(dataDirectory: URL = LayaPaths.defaultDataDirectory) {
+        self.dataDirectory = dataDirectory
+        runFile = dataDirectory
+            .appendingPathComponent("run", isDirectory: true)
+            .appendingPathComponent("service.json", isDirectory: false)
+        logFile = dataDirectory
+            .appendingPathComponent("logs", isDirectory: true)
+            .appendingPathComponent("service.log", isDirectory: false)
+        modelCache = dataDirectory.appendingPathComponent("models", isDirectory: true)
+    }
+
+    /// `HF_HOME/hub`：huggingface_hub 真正往里写快照的目录。
+    public var hubCache: URL {
+        modelCache.appendingPathComponent("hub", isDirectory: true)
+    }
+
+}

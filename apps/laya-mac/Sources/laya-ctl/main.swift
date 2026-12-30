@@ -1,40 +1,51 @@
 import Foundation
 import LayaRuntime
+import ServiceCore
 
-// laya-ctl —— 开发机与 CI 上的检查入口。
+// laya-ctl —— 统一控制入口（issue #15）。
 //
-//   laya-ctl doctor runtime [--bundle PATH] [--runtime PATH]
-//
-// 退出码：0 支持 / 78 环境不满足（EX_CONFIG）/ 1 用法错误。
-// 78 与 packaging/scripts/check_env.sh 同一套语义：环境不满足与"服务崩了"
-// 是两类故障，前者重试没有意义，调用方要停在错误态而不是重启循环。
+// 这个入口存在的理由：开发机与自动化脚本要能用一条命令把服务弄起来，
+// 而 Tray 与 CLI 共用同一套控制逻辑。所以这里只做"读事实 + 下命令"，
+// 判断都在 ServiceCore 里（ServiceSession 与 ServiceController 共用一份判断）。
 
-func argumentValue(_ name: String) -> String? {
-    guard let index = CommandLine.arguments.firstIndex(of: name),
-          index + 1 < CommandLine.arguments.count
-    else { return nil }
-    return CommandLine.arguments[index + 1]
-}
+let usage = """
+用法：
+  laya-ctl doctor runtime [--bundle PATH] [--runtime PATH]
+  laya-ctl service start [--bundle PATH] [--runtime PATH] [--host H] [--port N]
+                         [--models a,b] [--no-preload] [--api-key KEY]
+                         [--no-wait] [--timeout S]
+  laya-ctl service stop [--api-key KEY]
+  laya-ctl service restart [...同 start]
+  laya-ctl service status [--api-key KEY] [--machine]
+  laya-ctl logs [-n N] [-f]
+  laya-ctl models
 
-let arguments = CommandLine.arguments
-guard arguments.contains("doctor"), arguments.contains("runtime") else {
-    FileHandle.standardError.write(Data("用法：laya-ctl doctor runtime [--bundle PATH] [--runtime PATH]\n".utf8))
+例子：
+  laya-ctl service start --bundle build/LayaSpike.app --models laya
+  laya-ctl service status
+  laya-ctl logs -f
+
+退出码：
+  0   成功
+  1   用法错误：参数写错了，什么都没执行
+  3   服务没在跑，或到点没到就绪
+  78  环境不满足（EX_CONFIG）：这台机器上重试没有意义，不该进重启循环
+
+"""
+
+let words = Array(CommandLine.arguments.dropFirst())
+let tail = Array(words.dropFirst())
+
+switch (words.first ?? "", tail.first) {
+case ("service", let verb?):
+    exit(Commands.service(verb: verb, arguments: Arguments(Array(tail.dropFirst()))))
+case ("logs", _):
+    exit(Commands.logs(arguments: Arguments(tail)))
+case ("models", _):
+    exit(Commands.models(arguments: Arguments(tail)))
+case ("doctor", "runtime"):
+    exit(Commands.doctorRuntime(arguments: Arguments(tail)))
+default:
+    FileHandle.standardError.write(Data(usage.utf8))
     exit(1)
-}
-
-let bundle = argumentValue("--bundle").map { URL(fileURLWithPath: $0) }
-// 只认命令行参数，不读 LAYA_RUNTIME_DIR：这台机器上残留的环境变量
-// 不该改变"用哪个 Python"这个判断。
-let override = argumentValue("--runtime")
-
-switch RuntimeResolver.resolve(bundleURL: bundle, override: override) {
-case .success(let layout):
-    print("runtime  \(layout.root.path)")
-    print("python   \(layout.interpreter.path)")
-    print("site     \(layout.sitePackages.path)")
-    print("abi      python\(layout.layerABI)")
-    exit(0)
-case .failure(let error):
-    print("不支持：\(error)")
-    exit(78)
 }
