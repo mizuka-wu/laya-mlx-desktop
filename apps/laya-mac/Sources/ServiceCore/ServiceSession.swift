@@ -47,7 +47,12 @@ public struct ServiceTarget: Equatable, Sendable {
     }
 
     /// 服务进程的 argv（解释器之后的部分）。
-    public var arguments: [String] { ["-m", "laya_mlx.serve"] }
+    ///
+    /// 入口是 `admin.serve_integration` 而不是 `laya_mlx.serve`：前者在 import
+    /// 时就把 Admin API 的路由挂上（模型下载），再调上游的 `main()`。这样
+    /// Tray、laya-ctl、手动启动三条路都走同一份带 Admin API 的服务，
+    /// 不依赖包内那个 shell 包装器。admin 模块由 build_runtime.sh 保证存在。
+    public var arguments: [String] { ["-m", "admin.serve_integration"] }
 
     /// 这个目标能不能拿去启动（issue #17）。
     ///

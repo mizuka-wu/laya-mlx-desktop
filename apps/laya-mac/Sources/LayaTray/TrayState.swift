@@ -58,6 +58,14 @@ final class TrayState: ObservableObject {
     /// 免得用户在一次起停还没结束时再点一次。
     @Published private(set) var isBusy = false
 
+    /// 当前进行中的模型下载数。菜单按它显示"下载 N 个进行中"，
+    /// 为 0 时不显示：没有下载时菜单里不该出现一条空话。
+    @Published private(set) var downloadCount: Int = 0
+
+    /// 模型下载服务。nil = 服务没在跑或没配 Admin API：下载入口照开，
+    /// 点了之后由界面报"服务没在跑"，而不是悄悄没有响应。
+    var downloadService: ModelDownloadService?
+
     /// 这台机器跑不了这份包时的原因（#3 的 INS-04）。非空时菜单里不给"启动
     /// 服务"：那台机器上重试不会改变结果，给一个点下去必然失败的按钮没用。
     var lastError: String?
@@ -131,6 +139,14 @@ final class TrayState: ObservableObject {
             memoryBytes: snapshot.memoryBytes,
             startedAt: ServiceDiscovery.read(at: paths.runFile)?.startedAt
         )
+        // 下载进度跟着同一轮心跳走：菜单上的"下载 N 个进行中"和面板里的
+        // 任务列表读的是同一份事实，不需要第二个轮询周期。
+        if let downloadService {
+            let count = (try? await downloadService.listTasks())?.count ?? 0
+            downloadCount = count
+        } else {
+            downloadCount = 0
+        }
     }
 
     // MARK: - 动作

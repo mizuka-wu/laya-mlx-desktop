@@ -1,10 +1,39 @@
-.DS_Store
+# 依赖
+node_modules/
+
+# 构建产物
+docs/.vitepress/dist/
+docs/.vitepress/cache/
+
+# Swift 构建产物
+apps/laya-mac/.build/
+apps/laya-mac/*.xcodeproj
+
+# Python Runtime 构建产物（整个目录都是生成的）
 build/
-dist/
-.build/
-DerivedData/
-xcuserdata/
-.venv/
-__pycache__/
-*.pyc
-*.egg-info/
+
+# 临时文件
+*.tmp
+*.temp
+
+# 环境变量
+.env
+.env.local
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 系统文件
+.DS_Store
+Thumbs.db
+
+# 日志
+*.log
+npm-debug.log*
+
+# 临时文件
+*.tmp
+*.temp

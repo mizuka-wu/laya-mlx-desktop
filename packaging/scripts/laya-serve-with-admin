@@ -1,0 +1,23 @@
+#!/usr/bin/env python3
+"""Wrapper to start laya-mlx-serve with admin API enabled.
+
+This script imports the admin integration before starting the serve app,
+which mounts the admin routes at /admin/*.
+"""
+
+import sys
+from pathlib import Path
+
+# Add site-packages to path if running from source
+script_dir = Path(__file__).parent
+if (script_dir / "admin").exists():
+    sys.path.insert(0, str(script_dir))
+
+# Import admin integration (auto-installs routes)
+import admin.serve_integration
+
+# Now start the serve app
+from laya_mlx.serve import main
+
+if __name__ == "__main__":
+    main()

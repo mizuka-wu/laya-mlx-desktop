@@ -19,6 +19,15 @@ final class SettingsModel: ObservableObject {
     /// 界面上填的模型缓存目录。空串 = 用默认位置。
     @Published var cacheDirectory: String
 
+    /// HuggingFace endpoint (mirror). Empty = default.
+    @Published var hfEndpoint: String = ""
+
+    /// HuggingFace token. Empty = no token.
+    @Published var hfToken: String = ""
+
+    /// ModelScope endpoint (mirror). Empty = default.
+    @Published var msEndpoint: String = ""
+
     @Published private(set) var notice: String?
 
     private let state: TrayState
@@ -149,6 +158,12 @@ struct SettingsView: View {
                     TextField("模型缓存目录", text: $model.cacheDirectory)
                     Button("选择…") { model.chooseCache() }
                 }),
+            ])
+
+            section("模型下载", [
+                AnyView(TextField("HuggingFace Endpoint（镜像地址，留空用默认）", text: $model.hfEndpoint)),
+                AnyView(SecureField("HuggingFace Token（可选）", text: $model.hfToken)),
+                AnyView(TextField("ModelScope Endpoint（镜像地址，留空用默认）", text: $model.msEndpoint)),
             ])
 
             section("日志", [

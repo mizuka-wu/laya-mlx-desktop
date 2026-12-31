@@ -45,6 +45,14 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let state = TrayState(layout: layout.value, settings: settings, paths: paths)
         self.state = state
 
+        // 模型下载走服务里的 Admin API：Tray 自己不下载，只发命令、看进度。
+        // 服务没在跑时 API 探不到，下载入口照开，点了由界面报"服务没在跑"。
+        let target = settings.target()
+        let host = HealthProbe.probeHost(bindHost: target.host)
+        if let url = URL(string: "http://\(host):\(target.port)") {
+            state.downloadService = ModelDownloadService(baseURL: url)
+        }
+
         // 这一屏要防的是"菜单显示启动服务，点下去必然失败"：跑不了的原因
         // 要么在机器上（没有内嵌 Runtime），要么在设置里（开放局域网但没凭据）。
         let blocker = [
@@ -97,6 +105,9 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ] {
             menu.addItem(disabled(line))
         }
+        if state.downloadCount > 0 {
+            menu.addItem(disabled("下载  \(state.downloadCount) 个进行中"))
+        }
         if let memory = reading.memory {
             menu.addItem(disabled("内存  " + memory))
         }
@@ -128,6 +139,12 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let models = NSMenuItem(title: "模型…", action: #selector(showModels), keyEquivalent: "m")
         models.target = self
         menu.addItem(models)
+
+        // 不占快捷键：Dashboard 已经占了 ⌘D，而下载入口点开的是同一个窗口，
+        // 给它一个新键位反而让"两个入口同一件事"看起来像两条路。
+        let download = NSMenuItem(title: "下载模型…", action: #selector(showModels), keyEquivalent: "")
+        download.target = self
+        menu.addItem(download)
 
         // 日志面板与"在访达里打开目录"是两个动作：前者看，后者翻文件。
         let panel = NSMenuItem(title: "日志面板", action: #selector(showLogs), keyEquivalent: "l")
@@ -207,7 +224,7 @@ final class TrayApplication: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func showModels() {
         guard let state else { return }
         if modelsWindow == nil {
-            let model = ModelsModel(state: state)
+            let model = ModelsModel(state: state, downloadService: state.downloadService)
             modelsModel = model
             let shell = NSHostingController(rootView: ModelsView(model: model))
             let window = NSWindow(contentViewController: shell)

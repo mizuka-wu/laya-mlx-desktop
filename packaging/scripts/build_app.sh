@@ -61,9 +61,21 @@ sh "$HERE/check_env.sh" --target "$APP_ROOT" || exit 78
 laya_prepare_runtime "$APP_ROOT/Contents/Resources/Python"
 export LAYA_HOST="${LAYA_HOST:-127.0.0.1}"
 export LAYA_PORT="${LAYA_PORT:-8000}"
-exec "$LAYA_PYTHON" -m laya_mlx.serve "$@"
+
+# Use admin integration wrapper if available, otherwise fall back to plain serve
+if [ -f "$HERE/laya-serve-with-admin" ]; then
+  exec "$LAYA_PYTHON" "$HERE/laya-serve-with-admin" "$@"
+else
+  exec "$LAYA_PYTHON" -m laya_mlx.serve "$@"
+fi
 SH
 chmod +x "$RES/bin/laya-serve"
+
+# Copy admin integration wrapper
+if [ -f "$ROOT/packaging/scripts/laya-serve-with-admin" ]; then
+  cp "$ROOT/packaging/scripts/laya-serve-with-admin" "$RES/bin/laya-serve-with-admin"
+  chmod +x "$RES/bin/laya-serve-with-admin"
+fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>

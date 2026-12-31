@@ -19,6 +19,11 @@ dependencies = [
   "laya-mlx[serve,mcp] @ git+https://github.com/mizorewww/laya-mlx.git@c290ba1ba098b658894d093c806779f6320055b2",
 ]
 
+[project.optional-dependencies]
+# ModelScope（魔搭）支持：可选依赖，不装时只有 HuggingFace 下载。
+# 包体大概多 20-30MB，用户需要魔搭支持时再装。
+modelscope = ["modelscope>=1.9.0"]
+
 [tool.uv]
 # 依赖层不是可安装的 Python 包，只作为 Runtime 构建的锁定输入。
 package = false

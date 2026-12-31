@@ -19,11 +19,16 @@ let usage = """
   laya-ctl service status [--api-key KEY] [--machine]
   laya-ctl logs [-n N] [-f]
   laya-ctl models
+  laya-ctl download <repo_id> [--source hf|ms] [--files a,b] [--timeout S]
+  laya-ctl downloads
 
 例子：
   laya-ctl service start --bundle build/LayaSpike.app --models laya
   laya-ctl service status
   laya-ctl logs -f
+  laya-ctl download mlx-community/Qwen2.5-7B-Instruct-4bit
+  laya-ctl download qwen/Qwen2.5-7B-Instruct-GPTQ-Int4 --source ms
+  laya-ctl downloads
 
 退出码：
   0   成功
@@ -43,6 +48,10 @@ case ("logs", _):
     exit(Commands.logs(arguments: Arguments(tail)))
 case ("models", _):
     exit(Commands.models(arguments: Arguments(tail)))
+case ("download", _):
+    exit(Commands.download(arguments: Arguments(tail)))
+case ("downloads", _):
+    exit(Commands.downloads(arguments: Arguments(tail)))
 case ("doctor", "runtime"):
     exit(Commands.doctorRuntime(arguments: Arguments(tail)))
 default:

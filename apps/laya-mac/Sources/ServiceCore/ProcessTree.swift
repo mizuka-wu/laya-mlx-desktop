@@ -54,7 +54,8 @@ public enum ProcessTree {
 
     /// 给整个**进程组**发终止信号，等它退干净。
     ///
-    /// 服务是 `python -m laya_mlx.serve`，它会 fork 出干活的子进程；只杀父进程
+    /// 服务是 `python -m admin.serve_integration`（内部转 `laya_mlx.serve`），
+    /// 它会 fork 出干活的子进程；只杀父进程
     /// 会留下一群孤儿继续占着端口，下一次启动就会撞上端口冲突（#8）。
     ///
     /// - Returns: true = 已经确认整组都不在了。

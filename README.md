@@ -14,6 +14,7 @@ Laya-MLX 本地服务化与 macOS Tray 客户端改造的规划与跟踪仓库�
 - Swift 进程管理器负责启动、停止、健康检查、日志与异常恢复。
 - HTTP/MCP 服务复用仓库已有实现。
 - 模型权重与安装包分离，首次使用时下载并缓存。
+- **模型下载**：支持 HuggingFace 和 ModelScope（魔搭），可配置镜像端点，带进度追踪与任务管理。
 
 ## 首发范围
 
@@ -40,12 +41,12 @@ MVP 阶段也不做：完整 Web 管理后台、复杂用户权限、多实例�
 
 ```text
 Laya.app
-├── Tray Client (SwiftUI)        菜单栏状态 / Start-Stop-Restart / 模型管理 / 日志 / 设置
+├── Tray Client (SwiftUI)        菜单栏状态 / Start-Stop-Restart / 模型管理 / 日志 / 设置 / 下载
 ├── Process Manager (Swift)      Runtime 路径解析 / 子进程启停 / 健康检查 / 端口冲突 / 日志 / 崩溃恢复
-└── Contents/Resources/Python/   CPython Runtime + Python dependency layers + Laya-MLX package
+└── Contents/Resources/Python/   CPython Runtime + Python dependency layers + Laya-MLX package + Admin API
 
 独立后台服务进程
-└── laya-mlx-serve               HTTP API / Router / Model Loader / MLX inference / Model Cache / Health Endpoint
+└── laya-mlx-serve               HTTP API / Router / Model Loader / MLX inference / Model Cache / Health Endpoint / Admin API (/admin/*)
 ```
 
 ### 关键架构约束
@@ -74,7 +75,7 @@ Laya.app
 | 3 Tray | [#10](https://github.com/mizuka-wu/laya-mlx-desktop/issues/10) | Models 页面：已安装模型、下载进度、删除/默认、本地模型目录 |
 | 3 Tray | [#11](https://github.com/mizuka-wu/laya-mlx-desktop/issues/11) | Logs 面板 + 诊断包导出 |
 | 3 Tray | [#12](https://github.com/mizuka-wu/laya-mlx-desktop/issues/12) | Settings：开机启动、退出后服务存活、端口、缓存目录、自动重启、网络范围、日志级别 |
-| 4 Models | [#13](https://github.com/mizuka-wu/laya-mlx-desktop/issues/13) | 模型下载与缓存：可恢复下载、缓存校验、模型就绪状态 |
+| 4 Models | [#13](https://github.com/mizuka-wu/laya-mlx-desktop/issues/13) | 模型下载与缓存：可恢复下载、缓存校验、模型就绪状态 ✅ |
 | 4 Data | [#14](https://github.com/mizuka-wu/laya-mlx-desktop/issues/14) | 本地数据目录迁移到 ~/Library/Application Support/Laya |
 | 4 CLI | [#15](https://github.com/mizuka-wu/laya-mlx-desktop/issues/15) | CLI 统一控制入口（start/stop/restart/status/logs/models/doctor） |
 | 4 API | [#16](https://github.com/mizuka-wu/laya-mlx-desktop/issues/16) | API contract 与版本策略（HTTP + MCP） |
@@ -102,6 +103,23 @@ HTTP 与 MCP 的接口形状、错误语义与版本策略见 [docs/api-contract
 范围已收窄为**只支持最新的 macOS 主版本（macOS 27）+ Apple Silicon**：构建机与
 目标系统同版本，不再为 macOS 14 / 15 / 26 出包。R1 因此从发布阻塞项降级为
 构建机环境要求（在 macOS 28 beta 上出包会被 `verify_runtime.sh` 拦下）。
+
+### 模型下载功能（2026-12-31）
+
+**已实现并集成。** 支持从 HuggingFace 和 ModelScope（魔搭）下载模型，带进度
+追踪、速度显示、ETA 估算与任务管理。详见 [docs/model-download-design.md](docs/model-download-design.md)
+与 [docs/integration-guide.md](docs/integration-guide.md)。
+
+核心特性：
+- **双源支持**：HuggingFace（默认）+ ModelScope（可选依赖）
+- **镜像配置**：可配置 endpoint（如 hf-mirror.com），解决国内访问问题
+- **任务管理**：进度、速度、ETA、取消、持久化
+- **UI 集成**：Models 面板下载入口 + Settings 端点配置
+
+技术实现：
+- Python 侧：`packaging/runtime/admin/` 模块，通过 monkey-patch 挂载到 serve
+- Swift 侧：`ModelDownloadService` actor + SwiftUI 下载界面
+- 构建集成：`build_runtime.sh` 自动复制 admin 模块，`build_app.sh` 使用集成包装器
 
 ## 排期参考
 

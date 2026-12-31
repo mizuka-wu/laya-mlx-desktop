@@ -13,7 +13,9 @@
 
 ## 1. HTTP 表面
 
-四条路径，全部由 `laya_mlx/serve.py` 注册：
+八条路径：四条由 `laya_mlx/serve.py` 注册，四条由 `admin/routes.py` 注册（模型下载功能）。
+
+### 推理 API（laya_mlx/serve.py）
 
 | 路径 | 方法 | 用途 | 要不要凭据 |
 |---|---|---|---|
@@ -21,6 +23,18 @@
 | `/v1/route` | POST | 路由决策 | 要 |
 | `/v1/systemone` | POST | 一次推理 | 要 |
 | `/v1/systemone/batch` | POST | 批量推理 | 要 |
+
+### Admin API（admin/routes.py，模型下载）
+
+| 路径 | 方法 | 用途 | 要不要凭据 |
+|---|---|---|---|
+| `/admin/health` | GET | Admin API 健康检查 | 不要 |
+| `/admin/config` | GET/POST | 读取/更新配置（endpoint、token） | 不要 |
+| `/admin/download/hf` | POST | 发起 HuggingFace 下载 | 不要 |
+| `/admin/download/ms` | POST | 发起 ModelScope 下载 | 不要 |
+| `/admin/download/tasks` | GET | 列出所有下载任务 | 不要 |
+| `/admin/download/tasks/{id}` | GET | 查询单个任务 | 不要 |
+| `/admin/download/cancel/{id}` | POST | 取消下载 | 不要 |
 
 **桌面端只消费 `/health`。** 其余三条是给调用方（客户端、自动化脚本）用的，
 Tray 不代理、不改写、不重试。这一条是刻意的：桌面端一旦开始"顺手包一层推理
@@ -113,10 +127,94 @@ MCP 走 stdio（`python -m laya_mlx.mcp.server`），没有端口，因此没有
   不会弄坏桌面端；改一个已有键的含义（比如让 `device` 表示别的东西）会，而且
   编译与自检都不会报错。
 
-## 6. 改这里之前
+## 6. Admin API（模型下载）
+
+Admin API 由 `admin/routes.py` 提供，通过 monkey-patch 挂载到 `laya_mlx.serve` 的
+FastAPI app 上。设计目标是让桌面端能够管理模型下载，而不修改上游代码。
+
+### 配置管理
+
+```bash
+# 读取配置
+curl http://127.0.0.1:8000/admin/config
+
+# 更新配置
+curl -X POST http://127.0.0.1:8000/admin/config \
+  -H "Content-Type: application/json" \
+  -d '{
+    "huggingface": {"endpoint": "https://hf-mirror.com", "token": ""},
+    "modelscope": {"endpoint": ""},
+    "default_source": "huggingface"
+  }'
+```
+
+配置存储在 `~/Library/Application Support/Laya/config.json`。
+
+### 下载任务
+
+```bash
+# 发起 HuggingFace 下载
+curl -X POST http://127.0.0.1:8000/admin/download/hf \
+  -H "Content-Type: application/json" \
+  -d '{"repo_id": "mlx-community/Qwen2.5-7B-Instruct-4bit"}'
+
+# 发起 ModelScope 下载
+curl -X POST http://127.0.0.1:8000/admin/download/ms \
+  -H "Content-Type: application/json" \
+  -d '{"repo_id": "qwen/Qwen2.5-7B-Instruct-GPTQ-Int4"}'
+
+# 列出所有任务
+curl http://127.0.0.1:8000/admin/download/tasks
+
+# 查询单个任务
+curl http://127.0.0.1:8000/admin/download/tasks/<task_id>
+
+# 取消任务
+curl -X POST http://127.0.0.1:8000/admin/download/cancel/<task_id>
+```
+
+### 任务状态
+
+每个任务包含：
+- `task_id`: UUID
+- `repo_id`: 模型仓库 ID
+- `source`: "huggingface" | "modelscope"
+- `status`: "pending" | "downloading" | "completed" | "failed" | "cancelled"
+- `progress`: 0-100
+- `total_size`: 总字节数
+- `downloaded_size`: 已下载字节数
+- `speed_bps`: 字节/秒
+- `eta_seconds`: 剩余时间（秒）
+- `error`: 错误信息（失败时）
+
+### 健康检查
+
+```bash
+curl http://127.0.0.1:8000/admin/health
+# {"status":"ok","modelscope_available":false}
+```
+
+`modelscope_available` 表示 ModelScope SDK 是否已安装。
+
+### 设计决策
+
+1. **不修改上游代码**：通过 monkey-patch 挂载路由，保持与 laya-mlx 上游的兼容性。
+2. **无鉴权**：Admin API 默认只在 localhost 可用，不需要凭据（与 `/health` 一致）。
+3. **任务持久化**：下载任务存储在 `<cache>/.download_tasks.json`，重启后未完成的任务标记为"被中断"。
+4. **ModelScope 可选**：不装 `modelscope` 包时，只有 HuggingFace 下载可用，API 返回 501。
+
+### 参考实现
+
+- oMLX: `omlx/admin/hf_downloader.py`, `omlx/admin/ms_downloader.py`
+- 设计文档: `docs/model-download-design.md`
+- 集成指南: `docs/integration-guide.md`
+
+## 7. 改这里之前
 
 - 想给 `/health` 加鉴权：先看 §3，再看 `HealthProbe.modelState` 为什么存在。
 - 想让 Tray 代理推理请求：先想清楚为什么不让调用方直连；这条路径的代价写在
   上面第一节的最后一句。
 - 想加 `/v1/models` 之类的探测端点：那是**新增上游 API**，不是桌面端的本地
   改动，要先回 laya-mlx 仓库谈。
+- 想改 Admin API：先看 `docs/model-download-design.md`，理解为什么用 monkey-patch
+  而不是直接修改 `laya_mlx/serve.py`。

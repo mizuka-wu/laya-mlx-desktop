@@ -61,6 +61,12 @@ say "安装依赖层"
 uv pip install --quiet --python "$PY" --target "$SITE" -r "$OUT/requirements.lock.txt" \
   || fail "依赖层安装失败"
 
+# 2.5) 复制 admin 模块（模型下载 API）
+if [ -d "$MANIFEST/admin" ]; then
+  say "复制 admin 模块"
+  cp -R "$MANIFEST/admin" "$SITE/admin"
+fi
+
 # 3) 可选裁剪：删掉的必须是非运行时文件，裁剪后仍要能 import（由 verify 脚本验证）。
 if [ "${LAYA_RUNTIME_STRIP:-0}" != "0" ]; then
   say "裁剪非运行时文件"

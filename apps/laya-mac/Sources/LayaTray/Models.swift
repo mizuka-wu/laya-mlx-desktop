@@ -32,14 +32,25 @@ final class ModelsModel: ObservableObject {
 
     @Published private(set) var rows: [Row] = []
 
+    /// Active download tasks.
+    @Published private(set) var downloadTasks: [ModelDownloadService.DownloadTask] = []
+
+    /// 下载输入框的内容与选中的源。放这里而不是视图的 `@State`：
+    /// 本项目的构建机只装 Command Line Tools，SwiftUI 宏插件（`SwiftUIMacros`）
+    /// 不在，`@State` 编译不过。状态统一进 `ObservableObject`，视图只 `@ObservedObject`。
+    @Published var downloadRepoId = ""
+    @Published var downloadSource: ModelDownloadService.Source = .huggingface
+
     @Published private(set) var notice: String?
 
     private let state: TrayState
+    private let downloadService: ModelDownloadService?
 
     private var stream: Task<Void, Never>?
 
-    init(state: TrayState) {
+    init(state: TrayState, downloadService: ModelDownloadService? = nil) {
         self.state = state
+        self.downloadService = downloadService
     }
 
     /// 缓存目录。给"打开缓存目录"与标题栏用。
@@ -100,11 +111,13 @@ final class ModelsModel: ObservableObject {
     func beginStreaming() {
         stream?.cancel()
         refresh()
+        Task { await refreshDownloads() }
         stream = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(2))
                 guard !Task.isCancelled else { return }
                 self?.refresh()
+                await self?.refreshDownloads()
             }
         }
     }
@@ -112,6 +125,48 @@ final class ModelsModel: ObservableObject {
     func stopStreaming() {
         stream?.cancel()
         stream = nil
+    }
+
+    // MARK: - Downloads
+
+    /// Start a model download.
+    func startDownload(repoId: String, source: ModelDownloadService.Source) async {
+        guard let service = downloadService else {
+            notice = "下载服务不可用"
+            return
+        }
+
+        do {
+            _ = try await service.startDownload(repoId: repoId, source: source)
+            notice = "已开始下载 \(repoId)"
+            await refreshDownloads()
+        } catch {
+            notice = "下载失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Cancel a download.
+    func cancelDownload(taskId: String) async {
+        guard let service = downloadService else { return }
+
+        do {
+            try await service.cancel(taskId: taskId)
+            notice = "已取消下载"
+            await refreshDownloads()
+        } catch {
+            notice = "取消失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// Refresh download task list.
+    func refreshDownloads() async {
+        guard let service = downloadService else { return }
+
+        do {
+            downloadTasks = try await service.listTasks()
+        } catch {
+            // Silent: polling is best-effort
+        }
     }
 
     // MARK: - 文案
@@ -183,6 +238,56 @@ struct ModelsView: View {
                 .frame(minHeight: 280)
             }
 
+            // Download section
+            Divider()
+
+            Text("下载模型")
+                .font(.system(.subheadline, design: .monospaced).bold())
+                .foregroundStyle(.secondary)
+
+            HStack(spacing: 8) {
+                TextField("模型 ID (如 mlx-community/Qwen2.5-7B-Instruct-4bit)", text: $model.downloadRepoId)
+                    .textFieldStyle(.roundedBorder)
+
+                Picker("源", selection: $model.downloadSource) {
+                    Text("HuggingFace").tag(ModelDownloadService.Source.huggingface)
+                    Text("ModelScope").tag(ModelDownloadService.Source.modelscope)
+                }
+                .pickerStyle(.menu)
+                .frame(width: 140)
+
+                Button("下载") {
+                    let repoId = model.downloadRepoId
+                    let source = model.downloadSource
+                    Task {
+                        await model.startDownload(repoId: repoId, source: source)
+                        model.downloadRepoId = ""
+                    }
+                }
+                .disabled(model.downloadRepoId.isEmpty)
+            }
+
+            // Active downloads
+            if !model.downloadTasks.isEmpty {
+                Text("下载任务")
+                    .font(.system(.caption, design: .monospaced).bold())
+                    .foregroundStyle(.secondary)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(model.downloadTasks) { task in
+                            DownloadTaskRow(task: task) {
+                                Task {
+                                    await model.cancelDownload(taskId: task.id)
+                                }
+                            }
+                        }
+                    }
+                    .padding(4)
+                }
+                .frame(maxHeight: 200)
+            }
+
             if let notice = model.notice {
                 Text(notice)
                     .font(.system(.caption, design: .monospaced))
@@ -238,5 +343,81 @@ private struct ModelsRow: View {
         .padding(8)
         .background(Color(nsColor: .controlBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 5))
+    }
+}
+
+/// 一行下载任务。
+@MainActor
+private struct DownloadTaskRow: View {
+    let task: ModelDownloadService.DownloadTask
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(task.repoId)
+                    .font(.system(.caption, design: .monospaced))
+                    .lineLimit(1)
+                Spacer()
+                Text(task.source.rawValue)
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 8) {
+                ProgressView(value: task.progress, total: 100)
+                    .controlSize(.small)
+                    .frame(width: 200)
+
+                Text("\(Int(task.progress))%")
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(width: 40, alignment: .trailing)
+
+                if task.status == .downloading, task.speedBps > 0 {
+                    Text(Self.formatSpeed(task.speedBps))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                if let eta = task.etaSeconds, task.status == .downloading {
+                    Text(Self.formatETA(eta))
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+
+                Spacer()
+
+                if task.status == .downloading || task.status == .pending {
+                    Button("取消", action: onCancel)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.red)
+                } else if task.status == .failed, !task.error.isEmpty {
+                    Text(task.error)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.red)
+                        .lineLimit(1)
+                }
+            }
+        }
+        .padding(6)
+        .background(Color(nsColor: .controlBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+    }
+
+    static func formatSpeed(_ bps: Double) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return "\(formatter.string(fromByteCount: Int64(bps)))/s"
+    }
+
+    static func formatETA(_ seconds: Int) -> String {
+        if seconds < 60 {
+            return "\(seconds)s"
+        } else if seconds < 3600 {
+            return "\(seconds / 60)m"
+        } else {
+            return "\(seconds / 3600)h\((seconds % 3600) / 60)m"
+        }
     }
 }

@@ -213,6 +213,190 @@ enum Commands {
         return sample.loaded.isEmpty ? "（没有加载任何模型）" : sample.loaded.joined(separator: ", ")
     }
 
+    // MARK: - download
+
+    /// 发起一次模型下载并跟到结束。
+    ///
+    /// 下载走服务里的 Admin API（与 Tray 的模型面板同一条路），命令行只是
+    /// 另一个发命令的入口。服务没在跑时这条命令没有意义：直接报错，
+    /// 不静默起一个服务再下——那是 `service start` 的事。
+    ///
+    /// 用法：`laya-ctl download <repo_id> [--source hf|ms] [--files a,b] [--timeout S]`
+    static func download(arguments: Arguments) -> Int32 {
+        guard let repoId = arguments.words.first else {
+            return usageError("用法：laya-ctl download <repo_id> [--source hf|ms] [--files a,b] [--timeout S]")
+        }
+
+        // 先验参数再查服务：参数错了是"什么都没执行"（1），服务没跑才是
+        // "不满足前提"（3）。顺序反了的话，一个写错的 --source 会被报成
+        // "服务没在跑"，把用户引向错误的方向。
+        let sourceOption = arguments.option("--source") ?? "hf"
+        let endpoint: String
+        switch sourceOption {
+        case "hf", "huggingface": endpoint = "/admin/download/hf"
+        case "ms", "modelscope": endpoint = "/admin/download/ms"
+        default: return usageError("未知下载源：\(sourceOption)（用 hf 或 ms）")
+        }
+
+        let session = ServiceSession(target: target(arguments), paths: LayaPaths())
+        guard case let .alive(record) = session.discover() else {
+            return notReady("服务没有在跑：先 laya-ctl service start")
+        }
+
+        let host = HealthProbe.probeHost(bindHost: record.host)
+        let baseURL = "http://\(host):\(record.port)"
+
+        var body = DownloadBody(repoId: repoId, files: nil)
+        if let files = arguments.option("--files") {
+            body = DownloadBody(repoId: repoId, files: files.split(separator: ",").map { String($0) })
+        }
+
+        guard let url = URL(string: "\(baseURL)\(endpoint)") else {
+            return deny("地址不对：\(baseURL)\(endpoint)")
+        }
+        guard let (code, data) = adminRequest("POST", url: url, body: try? JSONEncoder().encode(body)) else {
+            return notReady("连不上 Admin API：\(baseURL)")
+        }
+        guard code == 200, let task = try? JSONDecoder().decode(TaskBody.self, from: data) else {
+            return notReady("发起下载失败：HTTP \(code)")
+        }
+
+        print("任务     \(task.taskId)")
+        print("模型     \(repoId)")
+        print("源       \(sourceOption)")
+
+        // 跟到结束。轮询间隔 1s：下载是分钟级的事，1s 的粒度足够，
+        // 也不会把 Admin API 问得太密。
+        let timeout = arguments.number("--timeout", as: Double.self) ?? 600
+        let started = Date()
+        while true {
+            guard let taskUrl = URL(string: "\(baseURL)/admin/download/tasks/\(task.taskId)"),
+                let (code, data) = adminRequest("GET", url: taskUrl) else {
+                return notReady("连不上 Admin API：\(baseURL)")
+            }
+            guard code == 200, let current = try? JSONDecoder().decode(TaskBody.self, from: data) else {
+                return notReady("查询任务失败：HTTP \(code)")
+            }
+
+            print("进度     \(Int(current.progress))%  \(current.downloadedSize)/\(current.totalSize)  \(speed(current.speedBps))")
+
+            switch current.status {
+            case "completed":
+                print("完成     \(repoId)")
+                return 0
+            case "failed":
+                return notReady("下载失败：\(current.error)")
+            case "cancelled":
+                return notReady("已取消：\(repoId)")
+            default:
+                break
+            }
+
+            if Date().timeIntervalSince(started) > timeout {
+                return notReady("\(Int(timeout))s 内没下完（\(Int(current.progress))%），任务仍在后台继续：laya-ctl downloads")
+            }
+            Thread.sleep(forTimeInterval: 1.0)
+        }
+    }
+
+    /// 列出所有下载任务。缓存里的任务与正在下的任务都列出来。
+    static func downloads(arguments: Arguments) -> Int32 {
+        let session = ServiceSession(target: target(arguments), paths: LayaPaths())
+        guard case let .alive(record) = session.discover() else {
+            return notReady("服务没有在跑：先 laya-ctl service start")
+        }
+
+        let host = HealthProbe.probeHost(bindHost: record.host)
+        guard let url = URL(string: "http://\(host):\(record.port)/admin/download/tasks"),
+            let (code, data) = adminRequest("GET", url: url) else {
+            return notReady("连不上 Admin API")
+        }
+        guard code == 200, let response = try? JSONDecoder().decode(TaskListBody.self, from: data) else {
+            return notReady("查询任务失败：HTTP \(code)")
+        }
+
+        if response.tasks.isEmpty {
+            print("（没有下载任务）")
+            return 0
+        }
+        for task in response.tasks {
+            print("  \(task.taskId)  \(task.repoId)  \(task.source)  \(task.status)  \(Int(task.progress))%")
+        }
+        return 0
+    }
+
+    // MARK: - Admin API 的临时形状
+
+    /// CLI 与 Admin API 之间的请求体。与 `admin/routes.py` 的 `DownloadRequest` 对齐。
+    private struct DownloadBody: Encodable {
+        let repoId: String
+        let files: [String]?
+
+        enum CodingKeys: String, CodingKey {
+            case repoId = "repo_id"
+            case files
+        }
+    }
+
+    /// 任务响应。与 `admin/routes.py` 的 `TaskResponse` 对齐。
+    private struct TaskBody: Decodable {
+        let taskId: String
+        let repoId: String
+        let source: String
+        let status: String
+        let progress: Double
+        let totalSize: Int
+        let downloadedSize: Int
+        let speedBps: Double
+        let etaSeconds: Int?
+        let error: String
+
+        enum CodingKeys: String, CodingKey {
+            case taskId = "task_id"
+            case repoId = "repo_id"
+            case source
+            case status
+            case progress
+            case totalSize = "total_size"
+            case downloadedSize = "downloaded_size"
+            case speedBps = "speed_bps"
+            case etaSeconds = "eta_seconds"
+            case error
+        }
+    }
+
+    private struct TaskListBody: Decodable {
+        let tasks: [TaskBody]
+    }
+
+    /// 一次性 HTTP 请求。CLI 是单发进程，用信号量把异步包成同步：
+    /// 不引入 RunLoop 那套，失败就失败，错误信息直接打出来。
+    private static func adminRequest(_ method: String, url: URL, body: Data? = nil) -> (Int, Data)? {
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = body
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: (Int, Data)?
+        let task = URLSession.shared.dataTask(with: request) { data, response, _ in
+            defer { semaphore.signal() }
+            guard let data, let http = response as? HTTPURLResponse else { return }
+            result = (http.statusCode, data)
+        }
+        task.resume()
+        semaphore.wait()
+        return result
+    }
+
+    private static func speed(_ bps: Double) -> String {
+        guard bps > 0 else { return "—" }
+        let formatter = ByteCountFormatter()
+        formatter.countStyle = .file
+        formatter.allowsNonnumericFormatting = false
+        return "\(formatter.string(fromByteCount: Int64(bps)))/s"
+    }
+
     // MARK: - doctor
 
     /// 环境自检。与 `packaging/scripts/check_env.sh` 同一套语义：环境不满足时
@@ -275,6 +459,13 @@ enum Commands {
     private static func deny(_ message: String) -> Int32 {
         FileHandle.standardError.write(Data("不支持：\(message)\n".utf8))
         return 78
+    }
+
+    /// 用法错误：参数写错了，什么都没执行。与 main.swift 的 default 分支
+    /// 同一个退出码（1），脚本能区分"参数错了"与"环境不满足"。
+    private static func usageError(_ message: String) -> Int32 {
+        FileHandle.standardError.write(Data("用法错误：\(message)\n".utf8))
+        return 1
     }
 
     private static func notReady(_ message: String) -> Int32 {
