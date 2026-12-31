@@ -5,9 +5,10 @@ export default defineConfig({
   description: 'Laya-MLX 本地服务化与 macOS Tray 客户端',
   // GitHub Pages 把站点挂在仓库名子路径下：
   // https://mizuka-wu.github.io/laya-mlx-desktop/
-  // base 必须是仓库名，否则所有静态资源和路由都会 404。
-  // 本地开发（vitepress dev）不受影响，Vite 会同时处理两种 base。
-  base: '/laya-mlx-desktop/',
+  // 
+  // 部署时用 VITEPRESS_BASE=/laya-mlx-desktop/ npm run docs:build
+  // 本地开发不设变量，默认 base='/'，直接访问 localhost:5173/
+  base: process.env.VITEPRESS_BASE || '/',
   
   themeConfig: {
     logo: '/logo.svg',

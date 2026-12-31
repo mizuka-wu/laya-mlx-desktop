@@ -43,6 +43,8 @@ jobs:
         run: npm ci
 
       - name: Build documentation
+        env:
+          VITEPRESS_BASE: /laya-mlx-desktop/
         run: npm run docs:build
 
       - name: Setup Pages
